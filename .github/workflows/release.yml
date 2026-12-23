@@ -53,6 +53,7 @@ jobs:
           mkdir -p dist
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
             cp app/build/outputs/apk/release/app-release.apk "dist/sealdrop-android-${GITHUB_REF_NAME}.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "dist/sealdrop-android-${GITHUB_REF_NAME}.apk"
           else
             cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/sealdrop-android-${GITHUB_REF_NAME}-unsigned.apk"
           fi
