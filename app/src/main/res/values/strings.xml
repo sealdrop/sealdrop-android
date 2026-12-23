@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SealDrop</string>
+    <string name="tab_send">Send</string>
+    <string name="tab_receive">Receive</string>
+    <string name="tab_open">Open</string>
+    <string name="tab_settings">Settings</string>
+    <string name="transfer_channel_name">Encrypted Transfers</string>
+    <string name="transfer_channel_desc">Shows progress while SealDrop encrypts, uploads, or downloads files.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_share">Share</string>
+    <string name="action_open">Open</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_scan_qr">Scan QR</string>
+    <string name="action_close">Close</string>
+    <string name="action_delete">Delete</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="send_subtitle">Zero-knowledge AES-256-GCM streaming upload</string>
+    <string name="receive_subtitle">Post-quantum X-Wing encrypted inbox drops</string>
+    <string name="open_subtitle">Decrypt links, handoff codes, QR, or revoke sends</string>
+    <string name="settings_subtitle">Server, Plus token, and device security</string>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SealDrop</string>
+    <string name="tab_send">Испрати</string>
+    <string name="tab_receive">Прими</string>
+    <string name="tab_open">Отвори</string>
+    <string name="tab_settings">Поставки</string>
+    <string name="transfer_channel_name">Шифрирани преноси</string>
+    <string name="transfer_channel_desc">Прикажува напредок додека SealDrop шифрира, прикачува или презема датотеки.</string>
+    <string name="action_cancel">Откажи</string>
+    <string name="action_copy">Копирај</string>
+    <string name="action_share">Сподели</string>
+    <string name="action_open">Отвори</string>
+    <string name="action_paste">Залепи</string>
+    <string name="action_scan_qr">Скенирај QR</string>
+    <string name="action_close">Затвори</string>
+    <string name="action_delete">Избриши</string>
+    <string name="copied_to_clipboard">Копирано во привремената меморија</string>
+    <string name="send_subtitle">Zero-knowledge AES-256-GCM шифрирано прикачување</string>
+    <string name="receive_subtitle">Пост-квантни X-Wing сандачиња за приватен прием</string>
+    <string name="open_subtitle">Дешифрирај врски, кодови, QR или отповикај испраќања</string>
+    <string name="settings_subtitle">Сервер, Plus токен и безбедност на уредот</string>
+</resources>

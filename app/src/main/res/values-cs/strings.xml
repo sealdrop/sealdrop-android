@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SealDrop</string>
+    <string name="tab_send">Odeslat</string>
+    <string name="tab_receive">Přijmout</string>
+    <string name="tab_open">Otevřít</string>
+    <string name="tab_settings">Nastavení</string>
+    <string name="transfer_channel_name">Šifrované přenosy</string>
+    <string name="transfer_channel_desc">Zobrazuje průběh šifrování, nahrávání a stahování souborů v SealDrop.</string>
+    <string name="action_cancel">Zrušit</string>
+    <string name="action_copy">Kopírovat</string>
+    <string name="action_share">Sdílet</string>
+    <string name="action_open">Otevřít</string>
+    <string name="action_paste">Vložit</string>
+    <string name="action_scan_qr">Skenovat QR</string>
+    <string name="action_close">Zavřít</string>
+    <string name="action_delete">Smazat</string>
+    <string name="copied_to_clipboard">Zkopírováno do schránky</string>
+    <string name="send_subtitle">Zero-knowledge šifrované nahrávání AES-256-GCM</string>
+    <string name="receive_subtitle">Postkvantové schránky X-Wing pro soukromý příjem</string>
+    <string name="open_subtitle">Dešifrování odkazů, kódů, QR nebo odvolání přenosu</string>
+    <string name="settings_subtitle">Server, Plus token a zabezpečení zařízení</string>
+</resources>

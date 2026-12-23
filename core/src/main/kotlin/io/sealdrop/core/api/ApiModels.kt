@@ -1,0 +1,184 @@
+package io.sealdrop.core.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class BrowserAuthGrant(
+    val grantId: String,
+    val deviceSecret: String,
+)
+
+@Serializable
+data class CliConfigResponse(
+    @SerialName("upload_authorization_required") val uploadAuthorizationRequired: Boolean,
+    @SerialName("verification_url") val verificationUrl: String,
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+    @SerialName("free_max_file_size_bytes") val freeMaxFileSizeBytes: Long? = null,
+    @SerialName("plus_active") val plusActive: Boolean = false,
+)
+
+@Serializable
+data class AuthStatusResponse(
+    val status: String,
+    @SerialName("grant_id") val grantId: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+@Serializable
+data class PlusLimits(
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+    @SerialName("daily_upload_bytes") val dailyUploadBytes: Long? = null,
+    @SerialName("hourly_upload_count") val hourlyUploadCount: Int? = null,
+)
+
+@Serializable
+data class PlusStatusResponse(
+    val active: Boolean,
+    val source: String? = null,
+    val plan: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val limits: PlusLimits,
+)
+
+@Serializable
+data class SendInitRequest(
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("expiry_preset") val expiryPreset: String,
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("chunk_count") val chunkCount: Int,
+    @SerialName("want_delete_link") val wantDeleteLink: Boolean = false,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class SendInitResponse(
+    @SerialName("file_id") val fileId: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("delete_token") val deleteToken: String? = null,
+)
+
+@Serializable
+data class UploadStatusResponse(
+    @SerialName("part_count") val partCount: Int,
+    @SerialName("uploaded_parts") val uploadedParts: List<Int>,
+)
+
+@Serializable
+data class SendMetadataResponse(
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("remaining_downloads") val remainingDownloads: Int,
+)
+
+@Serializable
+data class SendStatusResponse(
+    val status: String,
+    @SerialName("remaining_downloads") val remainingDownloads: Int,
+    @SerialName("storage_cleaned") val storageCleaned: Boolean,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class ReceiveInitRequest(
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("key_exchange") val keyExchange: String = "xwing-v1",
+    @SerialName("expiry_preset") val expiryPreset: String,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class ReceiveInitResponse(
+    @SerialName("drop_id") val dropId: String,
+)
+
+@Serializable
+data class ReceiveSessionResponse(
+    @SerialName("drop_id") val dropId: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("max_files") val maxFiles: Int,
+    @SerialName("received_file_count") val receivedFileCount: Int,
+    @SerialName("is_open") val isOpen: Boolean,
+)
+
+@Serializable
+data class ReceiveFileInitRequest(
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("chunk_count") val chunkCount: Int,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("wrapped_file_key") val wrappedFileKey: String,
+    @SerialName("ephemeral_public_key") val ephemeralPublicKey: String? = null,
+    @SerialName("kem_ciphertext") val kemCiphertext: String? = null,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+)
+
+@Serializable
+data class ReceiveFileInitResponse(
+    @SerialName("received_file_id") val receivedFileId: String,
+)
+
+@Serializable
+data class OwnerFileEntry(
+    @SerialName("received_file_id") val receivedFileId: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("wrapped_file_key") val wrappedFileKey: String,
+    @SerialName("ephemeral_public_key") val ephemeralPublicKey: String? = null,
+    @SerialName("kem_ciphertext") val kemCiphertext: String? = null,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("chunk_count") val chunkCount: Int,
+    @SerialName("created_at") val createdAt: String,
+)
+
+@Serializable
+data class OwnerFilesResponse(
+    val files: List<OwnerFileEntry>,
+)
+
+@Serializable
+data class CreateOpenLinkRequest(
+    @SerialName("encrypted_payload") val encryptedPayload: String,
+    @SerialName("payload_iv") val payloadIv: String,
+    @SerialName("kdf_salt") val kdfSalt: String,
+    @SerialName("kdf_iterations") val kdfIterations: Int,
+)
+
+@Serializable
+data class CreateOpenLinkResponse(
+    @SerialName("handoff_id") val handoffId: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class OpenLinkResponse(
+    @SerialName("encrypted_payload") val encryptedPayload: String,
+    @SerialName("payload_iv") val payloadIv: String,
+    @SerialName("kdf_salt") val kdfSalt: String,
+    @SerialName("kdf_iterations") val kdfIterations: Int,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+internal data class ErrorBody(
+    val error: String? = null,
+)
+
+class SealDropApiException(
+    val statusCode: Int,
+    val errorCode: String?,
+    val retryAfterSeconds: Long? = null,
+    message: String = errorCode ?: "HTTP $statusCode",
+) : RuntimeException(message)
