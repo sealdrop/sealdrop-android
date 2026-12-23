@@ -61,19 +61,19 @@ class SealDropClient(
             "secret_proof" to secretProof,
             "size_bytes" to sizeBytes.toString(),
             "expiry_preset" to expiryPreset,
-        ).joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, Charsets.UTF_8)}" }
+        ).joinToString("&") { (k, v) -> "$k=${urlEncode(v)}" }
         val base = "${config.verificationUrl}?$encoded"
         val freeLimit = config.freeMaxFileSizeBytes ?: 2L * 1024 * 1024 * 1024
         val needsPlus = expiryPreset != "p2p" && expiryPreset != "receive" &&
             !plusToken.isNullOrBlank() && sizeBytes > freeLimit
-        return if (needsPlus) "$base#plus=${URLEncoder.encode(requireNotNull(plusToken).trim(), Charsets.UTF_8)}" else base
+        return if (needsPlus) "$base#plus=${urlEncode(requireNotNull(plusToken).trim())}" else base
     }
 
     fun newAuthNonce(): Pair<String, String> =
         Base64Url.encode(CryptoEngine.randomBytes(32)) to Base64Url.encode(CryptoEngine.randomBytes(32))
 
     fun pollAuthStatus(requestNonce: String, deviceSecret: String): AuthStatusResponse {
-        val url = "$origin/api/cli/upload-authorizations/status?request_nonce=${URLEncoder.encode(requestNonce, Charsets.UTF_8)}"
+        val url = "$origin/api/cli/upload-authorizations/status?request_nonce=${urlEncode(requestNonce)}"
         val req = Request.Builder()
             .url(url)
             .header(HEADER_DEVICE_SECRET, deviceSecret)
@@ -288,6 +288,8 @@ class SealDropClient(
             header(HEADER_DEVICE_SECRET, grant.deviceSecret)
         }
     }
+
+    private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun Request.Builder.applyPlusHeader(plusToken: String?): Request.Builder = apply {
         if (!plusToken.isNullOrBlank()) {

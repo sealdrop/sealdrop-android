@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (2026-12-23)
+
+- Fix `NoSuchMethodError` (`URLEncoder.encode(String, Charset)`) on Android 8–12 (API 26–32) when launching browser verification for Send and Receive Drops.
+- Match Snackbar styling to the dark Liquid Aurora theme.
+
 ## 0.1.0 (2026-12-23)
 
 - Initial public release of SealDrop for Android (`io.sealdrop.app`, Kotlin + Jetpack Compose, 100% FOSS).

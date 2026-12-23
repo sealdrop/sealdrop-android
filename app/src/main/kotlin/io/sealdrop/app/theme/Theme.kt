@@ -127,6 +127,9 @@ private val SealDarkColorScheme = darkColorScheme(
     error = SealColors.ErrorRed,
     onError = SealColors.BgDeep,
     outline = SealColors.Border,
+    inverseSurface = SealColors.BgSurface,
+    inverseOnSurface = SealColors.TextPrimary,
+    inversePrimary = SealColors.Cyan,
 )
 
 @Composable
