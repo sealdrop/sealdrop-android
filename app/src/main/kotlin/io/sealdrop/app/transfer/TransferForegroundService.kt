@@ -80,18 +80,22 @@ class TransferForegroundService : Service() {
         )
 
         val title = progress?.title ?: getString(R.string.app_name)
-        val text = progress?.stage ?: "Working..."
+        val text = progress?.stage ?: "Working…"
         val fraction = progress?.fraction
-        val indeterminate = fraction == null
+        val icon = if (progress?.direction == TransferDirection.DOWNLOAD) {
+            android.R.drawable.stat_sys_download
+        } else {
+            android.R.drawable.stat_sys_upload
+        }
 
         return NotificationCompat.Builder(this, SealDropApp.TRANSFER_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(icon)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .setProgress(100, ((fraction ?: 0f) * 100f).toInt().coerceIn(0, 100), indeterminate)
+            .setProgress(100, ((fraction ?: 0f) * 100f).toInt().coerceIn(0, 100), fraction == null)
             .addAction(0, getString(R.string.action_cancel), cancelIntent)
             .build()
     }
@@ -115,7 +119,11 @@ class TransferForegroundService : Service() {
             val intent = Intent(context, TransferForegroundService::class.java).apply {
                 action = ACTION_START
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Throwable) {
+                // Background start restrictions handled gracefully; in-app sheet stays visible.
+            }
         }
     }
 }

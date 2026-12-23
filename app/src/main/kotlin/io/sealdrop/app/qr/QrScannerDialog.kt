@@ -191,7 +191,7 @@ private fun CameraQrPreview(
                         }
                     }
                 }
-            runCatching {
+            try {
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     lifecycleOwner,
@@ -199,12 +199,18 @@ private fun CameraQrPreview(
                     preview,
                     analysis,
                 )
+            } catch (_: Throwable) {
+                // Camera unavailable on device/emulator without webcam.
             }
         }
         future.addListener(listener, ContextCompat.getMainExecutor(context))
 
         onDispose {
-            runCatching { future.get().unbindAll() }
+            try {
+                future.get().unbindAll()
+            } catch (_: Throwable) {
+                // Provider already released.
+            }
             analyzerExecutor.shutdown()
         }
     }

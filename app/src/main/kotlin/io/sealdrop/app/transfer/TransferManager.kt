@@ -45,10 +45,18 @@ import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+enum class TransferDirection { UPLOAD, DOWNLOAD }
+
 data class TransferProgress(
     val title: String,
     val stage: String,
     val fraction: Float? = null,
+    val direction: TransferDirection = TransferDirection.UPLOAD,
+    val stageIndex: Int = 0,
+    val detailText: String? = null,
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val bytesTransferred: Long = 0L,
+    val bytesTotal: Long = 0L,
 )
 
 enum class ProtectionMode {
@@ -65,6 +73,9 @@ data class SendOutcome(
     val expiresAt: String,
     val filename: String,
     val sizeBytes: Long,
+    val expiryPreset: String,
+    val protectionMode: ProtectionMode,
+    val hasNote: Boolean,
 )
 
 data class SavedDownload(
@@ -106,12 +117,27 @@ class TransferManager(private val appContext: Context) {
         _activeTransfer.value = null
     }
 
-    private suspend fun <T> runTracked(title: String, initialStage: String, block: suspend () -> T): T {
+    private suspend fun <T> runTracked(
+        title: String,
+        initialStage: String,
+        direction: TransferDirection = TransferDirection.UPLOAD,
+        bytesTotal: Long = 0L,
+        block: suspend (startedAtMs: Long) -> T,
+    ): T {
+        val startedAtMs = System.currentTimeMillis()
         currentJob = currentCoroutineContext()[Job]
-        _activeTransfer.value = TransferProgress(title = title, stage = initialStage, fraction = null)
+        _activeTransfer.value = TransferProgress(
+            title = title,
+            stage = initialStage,
+            fraction = null,
+            direction = direction,
+            stageIndex = 0,
+            startedAtMs = startedAtMs,
+            bytesTotal = bytesTotal,
+        )
         TransferForegroundService.start(appContext)
         return try {
-            block()
+            block(startedAtMs)
         } catch (err: CancellationException) {
             throw err
         } finally {
@@ -120,8 +146,28 @@ class TransferManager(private val appContext: Context) {
         }
     }
 
-    private fun updateProgress(title: String, stage: String, fraction: Float?) {
-        _activeTransfer.value = TransferProgress(title = title, stage = stage, fraction = fraction)
+    private fun updateProgress(
+        title: String,
+        stage: String,
+        fraction: Float?,
+        direction: TransferDirection = TransferDirection.UPLOAD,
+        stageIndex: Int = 0,
+        detailText: String? = null,
+        startedAtMs: Long = System.currentTimeMillis(),
+        bytesTransferred: Long = 0L,
+        bytesTotal: Long = 0L,
+    ) {
+        _activeTransfer.value = TransferProgress(
+            title = title,
+            stage = stage,
+            fraction = fraction,
+            direction = direction,
+            stageIndex = stageIndex,
+            detailText = detailText,
+            startedAtMs = startedAtMs,
+            bytesTransferred = bytesTransferred,
+            bytesTotal = bytesTotal,
+        )
     }
 
     fun inspectFileName(uri: Uri): Pair<String, Long> {
@@ -144,7 +190,22 @@ class TransferManager(private val appContext: Context) {
         return name to size
     }
 
-    private suspend fun prepareInput(uris: List<Uri>, title: String): PreparedSendFile = withContext(Dispatchers.IO) {
+    suspend fun createTempSecretTextFile(rawFilename: String, content: String): Uri = withContext(Dispatchers.IO) {
+        val cleaned = content.trimEnd()
+        require(cleaned.isNotEmpty()) { "Enter some text to encrypt." }
+        val base = rawFilename.trim().ifEmpty { "secret-note.txt" }
+        val withExt = if ('.' in base) base else "$base.txt"
+        val dir = File(appContext.cacheDir, "downloads").apply { mkdirs() }
+        val file = File(dir, sanitizeFilename(withExt))
+        file.writeText(content, Charsets.UTF_8)
+        FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+    }
+
+    private suspend fun prepareInput(
+        uris: List<Uri>,
+        title: String,
+        startedAtMs: Long,
+    ): PreparedSendFile = withContext(Dispatchers.IO) {
         require(uris.isNotEmpty()) { "Select at least one file." }
         if (uris.size == 1) {
             val uri = uris.first()
@@ -169,7 +230,13 @@ class TransferManager(private val appContext: Context) {
             return@withContext PreparedSendFile(name, mime, exactSize, singleUri = uri)
         }
 
-        updateProgress(title, "Packing ${uris.size} files into ZIP...", null)
+        updateProgress(
+            title = title,
+            stage = "Bundling ${uris.size} files into ZIP…",
+            fraction = null,
+            stageIndex = 0,
+            startedAtMs = startedAtMs,
+        )
         val zipFile = File(appContext.cacheDir, "sealdrop_bundle_${System.currentTimeMillis()}.zip")
         try {
             val usedNames = mutableSetOf<String>()
@@ -216,27 +283,37 @@ class TransferManager(private val appContext: Context) {
         paddingLevel: PaddingLevel,
         protectionMode: ProtectionMode,
         passphrase: String,
+        preGeneratedAccessCode: String? = null,
         note: String,
         wantDeleteLink: Boolean,
         plusToken: String?,
-    ): SendOutcome = runTracked("Encrypting & Sending", "Preparing file...") {
+    ): SendOutcome = runTracked("Encrypting & Sending", "Preparing file…") { startedAtMs ->
         if (protectionMode == ProtectionMode.PASSPHRASE) {
             require(passphrase.length >= 8) { "Passphrase must be at least 8 characters." }
         }
-        val prepared = prepareInput(uris, "Encrypting & Sending")
+        val prepared = prepareInput(uris, "Encrypting & Sending", startedAtMs)
         val fileKey = CryptoEngine.generateFileKey()
         try {
             val metadataIv = CryptoEngine.generateIv()
             val fileIv = CryptoEngine.generateIv()
             val plan = UploadPlan.create(prepared.sizeBytes, paddingLevel)
 
-            updateProgress(prepared.displayName, "Computing chained SHA-256...", null)
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Computing integrity hash…",
+                fraction = 0.04f,
+                stageIndex = 0,
+                detailText = "Chained SHA-256",
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
             val sha256 = withContext(Dispatchers.IO) {
                 openPreparedStream(prepared).use { stream ->
                     StreamingCrypto.computeChainedSha256(stream, prepared.sizeBytes, plan.chunkSizeBytes)
                 }
             }
 
+            val cleanNote = note.trim().takeIf { it.isNotEmpty() }
             val meta = FileMetadata(
                 filename = prepared.displayName,
                 mimeType = prepared.mimeType,
@@ -246,12 +323,20 @@ class TransferManager(private val appContext: Context) {
                 chunkCount = plan.chunkCount,
                 padded = true,
                 paddedSizeBytes = plan.paddedSizeBytes,
-                note = note.trim().takeIf { it.isNotEmpty() },
+                note = cleanNote,
                 sha256 = sha256,
             )
             val encMeta = CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
 
-            updateProgress(prepared.displayName, "Complete verification in browser...", null)
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Verify in browser…",
+                fraction = null,
+                stageIndex = 1,
+                detailText = "Human check",
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
             val authGrant = BrowserAuthHelper.authorizeInBrowser(
                 client = client,
                 context = appContext,
@@ -259,11 +344,27 @@ class TransferManager(private val appContext: Context) {
                 expiryPreset = expiryPreset,
                 plusToken = plusToken,
                 onWaiting = {
-                    updateProgress(prepared.displayName, "Waiting for browser verification...", null)
+                    updateProgress(
+                        title = prepared.displayName,
+                        stage = "Waiting for browser verification…",
+                        fraction = null,
+                        stageIndex = 1,
+                        detailText = "Human check",
+                        startedAtMs = startedAtMs,
+                        bytesTotal = prepared.sizeBytes,
+                    )
                 },
             )
 
-            updateProgress(prepared.displayName, "Creating encrypted transfer...", 0f)
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Encrypting & uploading…",
+                fraction = 0.05f,
+                stageIndex = 2,
+                detailText = "Part 0 / ${plan.partCount}",
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
             val initResp = withContext(Dispatchers.IO) {
                 client.initSend(
                     body = SendInitRequest(
@@ -286,10 +387,16 @@ class TransferManager(private val appContext: Context) {
                         currentCoroutineContext().ensureActive()
                         val partFile = File(appContext.cacheDir, "part_${initResp.fileId}_$partIndex.enc")
                         try {
+                            val pctBefore = 0.05f + 0.85f * (partIndex.toFloat() / plan.partCount.toFloat())
                             updateProgress(
-                                prepared.displayName,
-                                "Encrypting & uploading part ${partIndex + 1}/${plan.partCount}...",
-                                partIndex.toFloat() / plan.partCount.toFloat(),
+                                title = prepared.displayName,
+                                stage = "Encrypting & uploading…",
+                                fraction = pctBefore,
+                                stageIndex = 2,
+                                detailText = "Part ${partIndex + 1} / ${plan.partCount}",
+                                startedAtMs = startedAtMs,
+                                bytesTransferred = (prepared.sizeBytes * partIndex) / plan.partCount,
+                                bytesTotal = prepared.sizeBytes,
                             )
                             FileOutputStream(partFile).use { out ->
                                 StreamingCrypto.encryptChunkRange(
@@ -303,16 +410,32 @@ class TransferManager(private val appContext: Context) {
                             }
                             currentCoroutineContext().ensureActive()
                             client.uploadSendPart(initResp.fileId, partIndex, partFile)
+                            val pctAfter = 0.05f + 0.85f * ((partIndex + 1).toFloat() / plan.partCount.toFloat())
                             updateProgress(
-                                prepared.displayName,
-                                "Uploaded part ${partIndex + 1}/${plan.partCount}",
-                                (partIndex + 1).toFloat() / plan.partCount.toFloat(),
+                                title = prepared.displayName,
+                                stage = "Uploading ciphertext…",
+                                fraction = pctAfter,
+                                stageIndex = 2,
+                                detailText = "Part ${partIndex + 1} / ${plan.partCount}",
+                                startedAtMs = startedAtMs,
+                                bytesTransferred = (prepared.sizeBytes * (partIndex + 1)) / plan.partCount,
+                                bytesTotal = prepared.sizeBytes,
                             )
                         } finally {
                             partFile.delete()
                         }
                     }
                 }
+                updateProgress(
+                    title = prepared.displayName,
+                    stage = "Sealing transfer…",
+                    fraction = 0.96f,
+                    stageIndex = 3,
+                    detailText = "Finalizing",
+                    startedAtMs = startedAtMs,
+                    bytesTransferred = prepared.sizeBytes,
+                    bytesTotal = prepared.sizeBytes,
+                )
                 client.completeSend(initResp.fileId)
             }
 
@@ -324,7 +447,8 @@ class TransferManager(private val appContext: Context) {
                     SealDropLinks.buildPassphraseLink(initResp.fileId, wrapped, origin)
                 }
                 ProtectionMode.ACCESS_CODE -> {
-                    val code = PassphraseCrypto.generateAccessCode()
+                    val code = preGeneratedAccessCode?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: PassphraseCrypto.generateAccessCode()
                     generatedAccessCode = code
                     val wrapped = PassphraseCrypto.wrapKeyWithAccessCode(fileKey, code)
                     SealDropLinks.buildAccessCodeLink(initResp.fileId, wrapped, origin)
@@ -341,6 +465,9 @@ class TransferManager(private val appContext: Context) {
                 expiresAt = initResp.expiresAt,
                 filename = prepared.displayName,
                 sizeBytes = prepared.sizeBytes,
+                expiryPreset = expiryPreset,
+                protectionMode = protectionMode,
+                hasNote = cleanNote != null,
             )
         } finally {
             fileKey.fill(0)
@@ -354,8 +481,16 @@ class TransferManager(private val appContext: Context) {
         label: String,
         expiryPreset: String,
         plusToken: String?,
-    ): VaultDropEntry = runTracked("Creating Receive Drop", "Generating X-Wing keys...") {
+    ): VaultDropEntry = runTracked("Creating Receive Drop", "Generating X-Wing keys…") { startedAtMs ->
         val keyPair = XWingCrypto.generateOwnerKeyPair()
+        updateProgress(
+            title = "Creating Receive Drop",
+            stage = "Verify in browser…",
+            fraction = null,
+            stageIndex = 1,
+            detailText = "Human check",
+            startedAtMs = startedAtMs,
+        )
         val grant = BrowserAuthHelper.authorizeInBrowser(
             client = client,
             context = appContext,
@@ -363,8 +498,23 @@ class TransferManager(private val appContext: Context) {
             expiryPreset = "receive",
             plusToken = plusToken,
             onWaiting = {
-                updateProgress("Creating Receive Drop", "Waiting for browser verification...", null)
+                updateProgress(
+                    title = "Creating Receive Drop",
+                    stage = "Waiting for browser verification…",
+                    fraction = null,
+                    stageIndex = 1,
+                    detailText = "Human check",
+                    startedAtMs = startedAtMs,
+                )
             },
+        )
+        updateProgress(
+            title = "Creating Receive Drop",
+            stage = "Sealing post-quantum drop…",
+            fraction = 0.85f,
+            stageIndex = 3,
+            detailText = "X-Wing PQ",
+            startedAtMs = startedAtMs,
         )
         val resp = withContext(Dispatchers.IO) {
             client.initReceive(
@@ -397,18 +547,26 @@ class TransferManager(private val appContext: Context) {
         uris: List<Uri>,
         note: String,
         plusToken: String?,
-    ): String = runTracked("Uploading to Drop", "Checking drop session...") {
+    ): String = runTracked("Uploading to Drop", "Checking drop session…") { startedAtMs ->
         val session = withContext(Dispatchers.IO) { client.getReceiveSession(dropId) }
         check(session.isOpen) { "This receive drop is closed or expired." }
 
-        val prepared = prepareInput(uris, "Uploading to Drop")
+        val prepared = prepareInput(uris, "Uploading to Drop", startedAtMs)
         val fileKey = CryptoEngine.generateFileKey()
         try {
             val metadataIv = CryptoEngine.generateIv()
             val fileIv = CryptoEngine.generateIv()
             val plan = UploadPlan.create(prepared.sizeBytes, PaddingLevel.STANDARD)
 
-            updateProgress(prepared.displayName, "Computing chained SHA-256...", null)
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Computing integrity hash…",
+                fraction = 0.05f,
+                stageIndex = 0,
+                detailText = "Chained SHA-256",
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
             val sha256 = withContext(Dispatchers.IO) {
                 openPreparedStream(prepared).use { stream ->
                     StreamingCrypto.computeChainedSha256(stream, prepared.sizeBytes, plan.chunkSizeBytes)
@@ -428,6 +586,15 @@ class TransferManager(private val appContext: Context) {
             )
             val encMeta = CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
 
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Wrapping file key…",
+                fraction = 0.12f,
+                stageIndex = 1,
+                detailText = session.keyExchange,
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
             val initReq = when (session.keyExchange) {
                 XWingCrypto.IDENTIFIER -> {
                     val wrapped = XWingCrypto.wrapFileKey(fileKey, session.publicKey, dropId)
@@ -470,10 +637,16 @@ class TransferManager(private val appContext: Context) {
                         currentCoroutineContext().ensureActive()
                         val partFile = File(appContext.cacheDir, "rdrop_${initResp.receivedFileId}_$partIndex.enc")
                         try {
+                            val pct = 0.15f + 0.78f * (partIndex.toFloat() / plan.partCount.toFloat())
                             updateProgress(
-                                prepared.displayName,
-                                "Encrypting & uploading part ${partIndex + 1}/${plan.partCount}...",
-                                partIndex.toFloat() / plan.partCount.toFloat(),
+                                title = prepared.displayName,
+                                stage = "Encrypting & uploading…",
+                                fraction = pct,
+                                stageIndex = 2,
+                                detailText = "Part ${partIndex + 1} / ${plan.partCount}",
+                                startedAtMs = startedAtMs,
+                                bytesTransferred = (prepared.sizeBytes * partIndex) / plan.partCount,
+                                bytesTotal = prepared.sizeBytes,
                             )
                             FileOutputStream(partFile).use { out ->
                                 StreamingCrypto.encryptChunkRange(
@@ -492,6 +665,16 @@ class TransferManager(private val appContext: Context) {
                         }
                     }
                 }
+                updateProgress(
+                    title = prepared.displayName,
+                    stage = "Sealing drop upload…",
+                    fraction = 0.96f,
+                    stageIndex = 3,
+                    detailText = "Finalizing",
+                    startedAtMs = startedAtMs,
+                    bytesTransferred = prepared.sizeBytes,
+                    bytesTotal = prepared.sizeBytes,
+                )
                 client.completeReceiveFile(dropId, initResp.receivedFileId)
             }
             prepared.displayName
@@ -539,7 +722,12 @@ class TransferManager(private val appContext: Context) {
         fileKey: ByteArray,
         metadata: FileMetadata,
         fileIvB64: String,
-    ): SavedDownload = runTracked("Downloading & Decrypting", metadata.filename) {
+    ): SavedDownload = runTracked(
+        title = metadata.filename,
+        initialStage = "Connecting…",
+        direction = TransferDirection.DOWNLOAD,
+        bytesTotal = metadata.sizeBytes,
+    ) { startedAtMs ->
         val tempFile = File(appContext.cacheDir, "dl_${link.fileId}_${System.currentTimeMillis()}.part")
         try {
             val plan = DownloadPlan.fromMetadata(metadata)
@@ -557,12 +745,32 @@ class TransferManager(private val appContext: Context) {
                             onProgress = { written ->
                                 val pct = (written.toFloat() / metadata.sizeBytes.coerceAtLeast(1L).toFloat())
                                     .coerceIn(0f, 1f)
-                                updateProgress(metadata.filename, "Decrypting...", pct)
+                                updateProgress(
+                                    title = metadata.filename,
+                                    stage = "Downloading & decrypting…",
+                                    fraction = pct,
+                                    direction = TransferDirection.DOWNLOAD,
+                                    stageIndex = if (pct < 0.5f) 1 else 2,
+                                    startedAtMs = startedAtMs,
+                                    bytesTransferred = written,
+                                    bytesTotal = metadata.sizeBytes,
+                                )
                             },
                         )
                     }
                 }
             }
+            updateProgress(
+                title = metadata.filename,
+                stage = "Verifying integrity…",
+                fraction = 0.98f,
+                direction = TransferDirection.DOWNLOAD,
+                stageIndex = 3,
+                detailText = "SHA-256 verified",
+                startedAtMs = startedAtMs,
+                bytesTransferred = metadata.sizeBytes,
+                bytesTotal = metadata.sizeBytes,
+            )
             commitToDownloads(tempFile, sanitizeFilename(metadata.filename), metadata.mimeType)
         } finally {
             tempFile.delete()
@@ -573,7 +781,12 @@ class TransferManager(private val appContext: Context) {
         client: SealDropClient,
         dropId: String,
         ownerFile: DecryptedOwnerFile,
-    ): SavedDownload = runTracked("Decrypting Drop File", ownerFile.metadata.filename) {
+    ): SavedDownload = runTracked(
+        title = ownerFile.metadata.filename,
+        initialStage = "Connecting…",
+        direction = TransferDirection.DOWNLOAD,
+        bytesTotal = ownerFile.metadata.sizeBytes,
+    ) { startedAtMs ->
         val tempFile = File(appContext.cacheDir, "owner_${ownerFile.entry.receivedFileId}_${System.currentTimeMillis()}.part")
         try {
             val plan = DownloadPlan.fromMetadata(ownerFile.metadata, ownerFile.entry.chunkCount)
@@ -591,12 +804,32 @@ class TransferManager(private val appContext: Context) {
                             onProgress = { written ->
                                 val pct = (written.toFloat() / ownerFile.metadata.sizeBytes.coerceAtLeast(1L).toFloat())
                                     .coerceIn(0f, 1f)
-                                updateProgress(ownerFile.metadata.filename, "Decrypting...", pct)
+                                updateProgress(
+                                    title = ownerFile.metadata.filename,
+                                    stage = "Downloading & decrypting…",
+                                    fraction = pct,
+                                    direction = TransferDirection.DOWNLOAD,
+                                    stageIndex = if (pct < 0.5f) 1 else 2,
+                                    startedAtMs = startedAtMs,
+                                    bytesTransferred = written,
+                                    bytesTotal = ownerFile.metadata.sizeBytes,
+                                )
                             },
                         )
                     }
                 }
             }
+            updateProgress(
+                title = ownerFile.metadata.filename,
+                stage = "Verifying integrity…",
+                fraction = 0.98f,
+                direction = TransferDirection.DOWNLOAD,
+                stageIndex = 3,
+                detailText = "SHA-256 verified",
+                startedAtMs = startedAtMs,
+                bytesTransferred = ownerFile.metadata.sizeBytes,
+                bytesTotal = ownerFile.metadata.sizeBytes,
+            )
             commitToDownloads(tempFile, sanitizeFilename(ownerFile.metadata.filename), ownerFile.metadata.mimeType)
         } finally {
             tempFile.delete()
@@ -673,7 +906,11 @@ class TransferManager(private val appContext: Context) {
                 kdfSalt = resp.kdfSalt,
                 kdfIterations = resp.kdfIterations,
             )
-            runCatching { client.consumeOpenLink(parsed.handoffId) }
+            try {
+                client.consumeOpenLink(parsed.handoffId)
+            } catch (_: Throwable) {
+                // Best-effort consume after successful decryption.
+            }
             url
         }
 

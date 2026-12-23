@@ -3,45 +3,67 @@ package io.sealdrop.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import io.sealdrop.app.theme.AuroraBackground
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealDropTheme
 import io.sealdrop.app.ui.OpenScreen
 import io.sealdrop.app.ui.ReceiveScreen
+import io.sealdrop.app.ui.SendResultModalSheet
 import io.sealdrop.app.ui.SendScreen
-import io.sealdrop.app.ui.SettingsScreen
+import io.sealdrop.app.ui.SettingsModalSheet
+import io.sealdrop.app.ui.TransferProgressModalSheet
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SealDropViewModel by viewModels()
@@ -52,12 +74,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+        )
         handleIncomingIntent(intent)
 
         setContent {
             val vaultState by viewModel.vaultState.collectAsState()
             val selectedTab by viewModel.selectedTab.collectAsState()
+            val showSettings by viewModel.showSettings.collectAsState()
+            val activeTransfer by viewModel.activeTransfer.collectAsState()
+            val showResultSheet by viewModel.showSendResultSheet.collectAsState()
+            val sendOutcome by viewModel.sendOutcome.collectAsState()
             val message by viewModel.message.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
@@ -81,45 +110,11 @@ class MainActivity : ComponentActivity() {
                         containerColor = Color.Transparent,
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
-                            NavigationBar(
-                                containerColor = SealColors.BgDeep.copy(alpha = 0.94f),
-                            ) {
-                                val navColors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = SealColors.Accent,
-                                    selectedTextColor = SealColors.TextPrimary,
-                                    unselectedIconColor = SealColors.TextTertiary,
-                                    unselectedTextColor = SealColors.TextTertiary,
-                                    indicatorColor = SealColors.Accent.copy(alpha = 0.16f),
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == SealTab.SEND,
-                                    onClick = { viewModel.selectTab(SealTab.SEND) },
-                                    icon = { Icon(Icons.Filled.CloudUpload, contentDescription = null) },
-                                    label = { Text(stringResource(R.string.tab_send)) },
-                                    colors = navColors,
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == SealTab.RECEIVE,
-                                    onClick = { viewModel.selectTab(SealTab.RECEIVE) },
-                                    icon = { Icon(Icons.Filled.Inbox, contentDescription = null) },
-                                    label = { Text(stringResource(R.string.tab_receive)) },
-                                    colors = navColors,
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == SealTab.OPEN,
-                                    onClick = { viewModel.selectTab(SealTab.OPEN) },
-                                    icon = { Icon(Icons.Filled.LockOpen, contentDescription = null) },
-                                    label = { Text(stringResource(R.string.tab_open)) },
-                                    colors = navColors,
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == SealTab.SETTINGS,
-                                    onClick = { viewModel.selectTab(SealTab.SETTINGS) },
-                                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                                    label = { Text(stringResource(R.string.tab_settings)) },
-                                    colors = navColors,
-                                )
-                            }
+                            GlassTabBar(
+                                selected = selectedTab,
+                                dropCount = vaultState.drops.size,
+                                onSelect = viewModel::selectTab,
+                            )
                         },
                     ) { innerPadding ->
                         Box(modifier = Modifier.padding(innerPadding)) {
@@ -136,9 +131,26 @@ class MainActivity : ComponentActivity() {
                                     viewModel = viewModel,
                                     onRequestNotifications = ::maybeRequestNotificationPermission,
                                 )
-                                SealTab.SETTINGS -> SettingsScreen(viewModel = viewModel)
                             }
                         }
+                    }
+
+                    if (showSettings) {
+                        SettingsModalSheet(viewModel = viewModel)
+                    }
+
+                    activeTransfer?.let { progress ->
+                        TransferProgressModalSheet(
+                            progress = progress,
+                            onCancel = viewModel::cancelTransfer,
+                        )
+                    }
+
+                    if (showResultSheet && sendOutcome != null) {
+                        SendResultModalSheet(
+                            outcome = sendOutcome!!,
+                            viewModel = viewModel,
+                        )
                     }
                 }
             }
@@ -198,4 +210,116 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
+}
+
+@Composable
+private fun GlassTabBar(
+    selected: SealTab,
+    dropCount: Int,
+    onSelect: (SealTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SealColors.BgDeep.copy(alpha = 0.94f))
+            .windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(Color.White.copy(alpha = 0.09f)),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            GlassTabItem(
+                label = stringResource(R.string.tab_send),
+                icon = Icons.Rounded.Send,
+                selected = selected == SealTab.SEND,
+                badgeCount = 0,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SealTab.SEND) },
+            )
+            GlassTabItem(
+                label = stringResource(R.string.tab_receive),
+                icon = Icons.Rounded.Inbox,
+                selected = selected == SealTab.RECEIVE,
+                badgeCount = dropCount,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SealTab.RECEIVE) },
+            )
+            GlassTabItem(
+                label = stringResource(R.string.tab_open),
+                icon = Icons.Rounded.LockOpen,
+                selected = selected == SealTab.OPEN,
+                badgeCount = 0,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(SealTab.OPEN) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlassTabItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    badgeCount: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val fg by animateColorAsState(
+        targetValue = if (selected) SealColors.Accent else SealColors.TextTertiary,
+        label = "tabFg",
+    )
+    Column(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(22.dp),
+            )
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 9.dp, y = (-4).dp)
+                        .clip(CircleShape)
+                        .background(SealColors.Cyan)
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (badgeCount > 9) "9+" else "$badgeCount",
+                        color = SealColors.BgDeep,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
+        }
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+    }
 }

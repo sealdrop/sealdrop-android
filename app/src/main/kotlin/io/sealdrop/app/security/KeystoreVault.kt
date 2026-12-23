@@ -31,11 +31,26 @@ data class VaultDropEntry(
 )
 
 @Serializable
+data class VaultSendRecord(
+    val fileId: String,
+    val filename: String,
+    val sizeBytes: Long,
+    val expiresAt: String,
+    val shareUrl: String?,
+    val deleteUrl: String?,
+    val isProtected: Boolean = false,
+    val hasNote: Boolean = false,
+    val createdAtEpochMs: Long,
+)
+
+@Serializable
 data class VaultState(
     val serverUrl: String = SealDropClient.DEFAULT_BASE_URL,
     val plusToken: String? = null,
     val flagSecure: Boolean = true,
+    val rememberRecentSends: Boolean = true,
     val drops: List<VaultDropEntry> = emptyList(),
+    val recentSends: List<VaultSendRecord> = emptyList(),
 )
 
 interface VaultCipher {
@@ -137,9 +152,47 @@ class KeystoreVault(
         save(current.copy(drops = listOf(entry) + updated))
     }
 
+    fun renameDrop(dropId: String, newLabel: String) = synchronized(lock) {
+        val cleaned = newLabel.trim()
+        val current = _state.value
+        save(
+            current.copy(
+                drops = current.drops.map { drop ->
+                    if (drop.dropId == dropId) {
+                        drop.copy(label = cleaned.ifEmpty { "Drop ${drop.dropId.take(6)}" })
+                    } else {
+                        drop
+                    }
+                },
+            ),
+        )
+    }
+
     fun removeDrop(dropId: String) = synchronized(lock) {
         val current = _state.value
         save(current.copy(drops = current.drops.filterNot { it.dropId == dropId }))
+    }
+
+    fun addSend(record: VaultSendRecord) = synchronized(lock) {
+        val current = _state.value
+        val updated = (listOf(record) + current.recentSends.filterNot { it.fileId == record.fileId })
+            .take(MAX_RECENT_SENDS)
+        save(current.copy(recentSends = updated))
+    }
+
+    fun removeSend(fileId: String) = synchronized(lock) {
+        val current = _state.value
+        save(current.copy(recentSends = current.recentSends.filterNot { it.fileId == fileId }))
+    }
+
+    fun updateRememberRecentSends(enabled: Boolean) = synchronized(lock) {
+        val current = _state.value
+        save(
+            current.copy(
+                rememberRecentSends = enabled,
+                recentSends = if (enabled) current.recentSends else emptyList(),
+            ),
+        )
     }
 
     fun updateServerUrl(url: String) = synchronized(lock) {
@@ -164,6 +217,7 @@ class KeystoreVault(
 
     companion object {
         private const val VAULT_FILENAME = "sealdrop_vault.bin"
+        private const val MAX_RECENT_SENDS = 20
 
         fun create(context: Context): KeystoreVault =
             KeystoreVault(

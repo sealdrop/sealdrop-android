@@ -2,8 +2,11 @@ package io.sealdrop.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,27 +16,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,29 +49,46 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
+import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
+import io.sealdrop.app.theme.GlassIconBadge
 import io.sealdrop.app.theme.GlowPrimaryButton
-import io.sealdrop.app.theme.LinkCopyBox
-import io.sealdrop.app.theme.SealBadge
+import io.sealdrop.app.theme.LinkCard
 import io.sealdrop.app.theme.SealCard
+import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealScreenHeader
 import io.sealdrop.app.theme.SealSectionLabel
-import io.sealdrop.app.theme.SecureClipboard
+import io.sealdrop.app.theme.SealStatusBanner
 
-private val RECEIVE_EXPIRIES = listOf(
+private val RECEIVE_EXPIRY_OPTIONS = listOf(
     "one-file" to "1 file",
     "1h" to "1h",
     "today" to "Today",
     "3-files" to "3 files",
-    "7d" to "7 days",
+    "7d" to "7d",
 )
+
+private fun receiveExpiryDescription(preset: String): String = when (preset) {
+    "one-file" -> "Closes automatically after 1 file is uploaded."
+    "1h" -> "Accepts uploads for the next hour."
+    "today" -> "Accepts uploads until the end of today."
+    "3-files" -> "Closes automatically after 3 files are uploaded."
+    "7d" -> "Accepts uploads for the next 7 days."
+    else -> "How long should uploaders be able to send files?"
+}
 
 @Composable
 fun ReceiveScreen(
@@ -77,7 +99,6 @@ fun ReceiveScreen(
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
     val vaultState by viewModel.vaultState.collectAsState()
     val busy by viewModel.receiveBusy.collectAsState()
-    val activeTransfer by viewModel.activeTransfer.collectAsState()
     val ownerInbox by viewModel.ownerInbox.collectAsState()
     val externalDrop by viewModel.externalDrop.collectAsState()
     val dropHandoff by viewModel.dropHandoff.collectAsState()
@@ -87,6 +108,8 @@ fun ReceiveScreen(
     var expiryPreset by remember { mutableStateOf("one-file") }
     var qrContent by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingDeleteDropId by remember { mutableStateOf<String?>(null) }
+    var renamingDrop by remember { mutableStateOf<VaultDropEntry?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     val externalPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -98,84 +121,93 @@ fun ReceiveScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SealScreenHeader(
             title = stringResource(R.string.tab_receive),
-            subtitle = stringResource(R.string.receive_subtitle),
+            subtitle = "Post-quantum encrypted. Only your key can open files.",
+            onSettingsClick = viewModel::openSettings,
         )
-
-        if (activeTransfer != null && busy) {
-            ActiveTransferCard(progress = activeTransfer!!, onCancel = viewModel::cancelTransfer)
-        }
 
         lastDownload?.let { dl ->
             SavedDownloadCard(download = dl, context = context, onDismiss = viewModel::dismissLastDownload)
         }
 
-        // Mode 1: Uploading into an external /r/<dropId> link
+        // Mode 1: Uploading into an external /r/<dropId> drop
         externalDrop?.let { drop ->
-            SealCard(borderColor = SealColors.Cyan.copy(alpha = 0.40f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = viewModel::closeExternalDrop) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = SealColors.TextPrimary)
+            SealCard(tint = SealColors.Cyan, borderColor = SealColors.Cyan.copy(alpha = 0.38f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .clickable(onClick = viewModel::closeExternalDrop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SealColors.TextPrimary, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Upload to Receive Drop",
-                            color = SealColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "Drop ${Formatters.shortId(drop.dropId)}",
-                            color = SealColors.TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Text("Upload to drop", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Drop ${Formatters.shortId(drop.dropId)}", color = SealColors.TextSecondary, fontSize = 12.sp)
                     }
-                    drop.session?.let { s -> SealBadge(s.keyExchange, tint = SealColors.Cyan) }
+                    drop.session?.let { s -> SealChip(s.keyExchange, tint = SealColors.Cyan) }
                 }
                 when {
-                    drop.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
-                    drop.error != null -> Text(drop.error, color = SealColors.ErrorRed)
+                    drop.isLoading -> Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SealColors.Cyan)
+                    }
+                    drop.error != null -> SealStatusBanner(Icons.Rounded.Inbox, drop.error, SealColors.ErrorRed)
                     drop.session != null -> {
                         val s = drop.session
-                        Text(
+                        SealStatusBanner(
+                            icon = Icons.Rounded.Inbox,
                             text = if (s.isOpen) {
-                                "Open — ${s.receivedFileCount} / ${s.maxFiles} files received"
+                                "Open · ${s.receivedFileCount} / ${s.maxFiles} files received"
                             } else {
                                 "This drop is closed or expired."
                             },
-                            color = if (s.isOpen) SealColors.Success else SealColors.WarningAmber,
-                            style = MaterialTheme.typography.bodySmall,
+                            tint = if (s.isOpen) SealColors.Success else SealColors.WarningAmber,
                         )
-                        if (drop.uploadedFilename != null) {
-                            Text(
-                                "Uploaded encrypted file: ${drop.uploadedFilename}",
-                                color = SealColors.Success,
-                                fontWeight = FontWeight.Medium,
-                            )
+                        drop.uploadedFilename?.let { uploaded ->
+                            SealStatusBanner(Icons.Rounded.CloudUpload, "Uploaded encrypted file: $uploaded", SealColors.Success)
                         }
                         if (s.isOpen) {
-                            OutlinedButton(
-                                onClick = { externalPicker.launch(arrayOf("*/*")) },
-                                modifier = Modifier.fillMaxWidth(),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .border(1.dp, SealColors.Cyan.copy(alpha = 0.30f), RoundedCornerShape(15.dp))
+                                    .clickable { externalPicker.launch(arrayOf("*/*")) }
+                                    .padding(vertical = 13.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = SealColors.Cyan, modifier = Modifier.size(18.dp))
                                 Text(
-                                    if (drop.files.isEmpty()) "Choose Files to Drop" else "${drop.files.size} file(s) selected",
-                                    modifier = Modifier.padding(start = 6.dp),
+                                    text = if (drop.files.isEmpty()) "Choose files to drop" else "${drop.files.size} file(s) selected",
+                                    color = SealColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 7.dp),
                                 )
                             }
-                            OutlinedTextField(
+                            SealGlassTextField(
                                 value = drop.note,
                                 onValueChange = viewModel::updateExternalDropNote,
-                                label = { Text("Optional encrypted note") },
-                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = "Optional encrypted note",
+                                tint = SealColors.Cyan,
+                                singleLine = false,
+                                minLines = 2,
+                                maxLines = 4,
                             )
                             GlowPrimaryButton(
-                                text = "Encrypt & Drop",
-                                icon = Icons.Filled.CloudUpload,
+                                text = "Encrypt & drop",
+                                icon = Icons.Rounded.CloudUpload,
                                 enabled = drop.files.isNotEmpty(),
                                 loading = busy,
                                 onClick = {
@@ -193,56 +225,81 @@ fun ReceiveScreen(
 
         // Mode 2: Owner Inbox viewer
         ownerInbox?.let { inbox ->
-            SealCard(borderColor = SealColors.Indigo.copy(alpha = 0.45f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = viewModel::closeOwnerInbox) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = SealColors.TextPrimary)
+            SealCard(tint = SealColors.Indigo, borderColor = SealColors.Indigo.copy(alpha = 0.42f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .clickable(onClick = viewModel::closeOwnerInbox),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = SealColors.TextPrimary, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(inbox.label, color = SealColors.TextPrimary, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Owner Inbox · ${Formatters.shortId(inbox.dropId)}",
-                            color = SealColors.TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Text(inbox.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Owner inbox · ${Formatters.shortId(inbox.dropId)}", color = SealColors.TextSecondary, fontSize = 12.sp)
                     }
-                    SealBadge(inbox.keyExchange, tint = SealColors.Cyan)
+                    SealChip(inbox.keyExchange, tint = SealColors.Cyan)
                 }
                 if (!inbox.savedToVault) {
-                    OutlinedButton(
-                        onClick = viewModel::saveCurrentOwnerInboxToVault,
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SealColors.Indigo.copy(alpha = 0.14f))
+                            .border(1.dp, SealColors.Indigo.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                            .clickable(onClick = viewModel::saveCurrentOwnerInboxToVault)
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Save Owner Key to Keystore Vault", modifier = Modifier.padding(start = 6.dp))
+                        Icon(Icons.Rounded.Key, contentDescription = null, tint = SealColors.Cyan, modifier = Modifier.size(16.dp))
+                        Text("Save owner key to Keystore Vault", color = SealColors.Cyan, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 7.dp))
                     }
                 }
                 when {
-                    inbox.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
-                    inbox.error != null -> Text(inbox.error, color = SealColors.ErrorRed)
+                    inbox.isLoading -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SealColors.Cyan)
+                    }
+                    inbox.error != null -> SealStatusBanner(Icons.Rounded.Inbox, inbox.error, SealColors.ErrorRed)
                     inbox.files.isEmpty() -> Text(
                         "No files received yet. Share the drop link so others can upload encrypted files.",
                         color = SealColors.TextSecondary,
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 13.sp,
                     )
                     else -> inbox.files.forEach { file ->
-                        SealCard(borderColor = SealColors.BorderSubtle) {
-                            Text(
-                                file.metadata.filename,
-                                color = SealColors.TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                Formatters.formatBytes(file.metadata.sizeBytes),
-                                color = SealColors.TextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        SealCard(contentPadding = 14.dp, borderColor = SealColors.BorderSubtle) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FileTypeBadge(filename = file.metadata.filename, size = 42.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        file.metadata.filename,
+                                        color = SealColors.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        Formatters.formatBytes(file.metadata.sizeBytes),
+                                        color = SealColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
                             file.metadata.note?.let { n ->
-                                Text(n, color = SealColors.Cyan, style = MaterialTheme.typography.bodySmall)
+                                Text(n, color = SealColors.Cyan, fontSize = 13.sp)
                             }
                             GlowPrimaryButton(
-                                text = "Decrypt & Save",
-                                icon = Icons.Filled.Download,
+                                text = "Decrypt & save",
+                                icon = Icons.Rounded.Download,
                                 loading = busy,
                                 onClick = {
                                     onRequestNotifications()
@@ -257,130 +314,232 @@ fun ReceiveScreen(
             return@Column
         }
 
-        // Default Mode: Create new Receive Drop + Vaulted drops list
-        SealCard {
+        // Default Mode: Upload window card matching iOS ReceiveView
+        SealCard(tint = SealColors.Cyan, contentPadding = 14.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SealSectionLabel("New Receive Drop", Icons.Filled.AddBox, tint = SealColors.Cyan)
-                SealBadge("X-Wing PQ", tint = SealColors.Cyan)
+                SealSectionLabel("Upload window", Icons.Rounded.Schedule, tint = SealColors.Cyan)
+                SealChip("X-Wing PQ", tint = SealColors.Cyan)
             }
-            OutlinedTextField(
+            Text(
+                text = receiveExpiryDescription(expiryPreset),
+                color = SealColors.TextTertiary,
+                fontSize = 12.5.sp,
+            )
+            SealSegmentedControl(
+                options = RECEIVE_EXPIRY_OPTIONS,
+                selected = expiryPreset,
+                onSelect = { expiryPreset = it },
+            )
+            SealGlassTextField(
                 value = label,
                 onValueChange = { label = it },
-                label = { Text("Drop label (e.g. Client invoices)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                RECEIVE_EXPIRIES.forEach { (preset, text) ->
-                    FilterChip(
-                        selected = expiryPreset == preset,
-                        onClick = { expiryPreset = preset },
-                        label = { Text(text) },
-                    )
-                }
-            }
-            GlowPrimaryButton(
-                text = "Create Post-Quantum Drop",
-                icon = Icons.Filled.Inbox,
-                loading = busy,
-                onClick = {
-                    onRequestNotifications()
-                    viewModel.createReceiveDrop(label, expiryPreset)
-                    label = ""
-                },
+                placeholder = "Label (optional, stays on this device)",
+                tint = SealColors.Cyan,
             )
         }
 
-        SealSectionLabel("Keystore Vault (${vaultState.drops.size})", Icons.Filled.Key, tint = SealColors.Indigo)
-        if (vaultState.drops.isEmpty()) {
-            SealCard {
+        GlowPrimaryButton(
+            text = "Create drop link",
+            icon = Icons.Rounded.AddCircle,
+            loading = busy,
+            onClick = {
+                onRequestNotifications()
+                viewModel.createReceiveDrop(label, expiryPreset)
+                label = ""
+            },
+        )
+
+        if (vaultState.drops.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SealSectionLabel("Active drops", Icons.Rounded.Key, tint = SealColors.Cyan)
                 Text(
-                    "Your owner private keys are encrypted with AES-256-GCM inside Android Keystore and never leave this device.",
+                    text = "${vaultState.drops.size}",
                     color = SealColors.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
-        } else {
+
             vaultState.drops.forEach { drop ->
-                SealCard {
+                var menuOpen by remember(drop.dropId) { mutableStateOf(false) }
+                SealCard(tint = SealColors.Cyan, contentPadding = 15.dp) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(drop.label, color = SealColors.TextPrimary, fontWeight = FontWeight.Bold)
+                        GlassIconBadge(Icons.Rounded.Inbox, tint = SealColors.Cyan, size = 40.dp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                "${Formatters.shortId(drop.dropId)} · ${drop.expiryPreset}",
-                                color = SealColors.TextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = drop.label,
+                                color = SealColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SealChip(drop.expiryPreset, icon = Icons.Rounded.Schedule, tint = SealColors.TextSecondary)
+                                SealChip(drop.keyExchange, tint = SealColors.Cyan)
+                            }
                         }
-                        SealBadge(drop.keyExchange, tint = SealColors.Cyan)
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { menuOpen = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = SealColors.TextTertiary, modifier = Modifier.size(19.dp))
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = SealColors.BgRaised,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename drop", color = SealColors.TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = SealColors.TextSecondary) },
+                                    onClick = {
+                                        menuOpen = false
+                                        renameText = drop.label
+                                        renamingDrop = drop
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove drop", color = SealColors.ErrorRed) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = SealColors.ErrorRed) },
+                                    onClick = {
+                                        menuOpen = false
+                                        pendingDeleteDropId = drop.dropId
+                                    },
+                                )
+                            }
+                        }
                     }
-                    LinkCopyBox(
-                        label = "Public drop link",
-                        value = drop.dropUrl,
-                        onCopy = {
-                            SecureClipboard.copy(context, "SealDrop drop link", drop.dropUrl, sensitive = false)
-                            viewModel.showMessage(copiedMessage)
-                        },
-                    )
+
                     if (dropHandoff?.first == drop.dropId) {
-                        LinkCopyBox(
-                            label = "10-min Handoff code",
-                            value = dropHandoff!!.second.code,
+                        LinkCard(
+                            title = "10-min handoff code",
+                            link = dropHandoff!!.second.code,
+                            icon = Icons.Rounded.Smartphone,
                             tint = SealColors.Cyan,
-                            onCopy = {
-                                SecureClipboard.copy(context, "Handoff code", dropHandoff!!.second.code, sensitive = true)
-                                viewModel.showMessage(copiedMessage)
-                            },
+                            context = context,
+                            onCopied = { viewModel.showMessage(copiedMessage) },
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { viewModel.openVaultDropInbox(drop) },
-                            modifier = Modifier.weight(1f),
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SealColors.Cyan.copy(alpha = 0.12f))
+                                .border(1.dp, SealColors.Cyan.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                                .clickable { viewModel.openVaultDropInbox(drop) },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Filled.Inbox, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Inbox", modifier = Modifier.padding(start = 6.dp))
+                            Icon(Icons.Rounded.Inbox, contentDescription = null, tint = SealColors.Cyan, modifier = Modifier.size(16.dp))
+                            Text("Open files", color = SealColors.Cyan, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, modifier = Modifier.padding(start = 6.dp))
                         }
-                        IconButton(onClick = { sharePlainText(context, drop.label, drop.dropUrl) }) {
-                            Icon(Icons.Filled.Share, contentDescription = "Share drop link", tint = SealColors.TextPrimary)
-                        }
-                        IconButton(onClick = { qrContent = drop.label to drop.dropUrl }) {
-                            Icon(Icons.Filled.QrCode2, contentDescription = "Show QR", tint = SealColors.TextPrimary)
-                        }
-                        IconButton(onClick = { viewModel.createDropHandoff(drop) }) {
-                            Icon(Icons.Filled.Smartphone, contentDescription = "Handoff code", tint = SealColors.Cyan)
-                        }
-                        IconButton(onClick = { pendingDeleteDropId = drop.dropId }) {
-                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove drop", tint = SealColors.ErrorRed)
-                        }
+                        SquareDropAction(
+                            icon = Icons.Rounded.QrCode2,
+                            tint = SealColors.Cyan,
+                            contentDescription = "Show drop QR",
+                            onClick = { qrContent = drop.label to drop.dropUrl },
+                        )
+                        SquareDropAction(
+                            icon = Icons.Rounded.Share,
+                            tint = SealColors.TextSecondary,
+                            contentDescription = "Share drop link",
+                            onClick = { sharePlainText(context, drop.label, drop.dropUrl) },
+                        )
+                        SquareDropAction(
+                            icon = Icons.Rounded.Smartphone,
+                            tint = SealColors.Indigo,
+                            contentDescription = "Create handoff code",
+                            onClick = { viewModel.createDropHandoff(drop) },
+                        )
                     }
                 }
             }
+        } else {
+            SealCard(contentPadding = 14.dp) {
+                Text(
+                    "Owner private keys stay encrypted with AES-256-GCM inside Android Keystore and never leave this device.",
+                    color = SealColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                )
+            }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(18.dp))
     }
 
     qrContent?.let { (title, url) ->
-        QrCodeDialog(title = title, content = url, onDismiss = { qrContent = null })
+        QrCodeDialog(
+            title = title,
+            subtitle = "Scan to upload files directly into this drop",
+            content = url,
+            onDismiss = { qrContent = null },
+        )
+    }
+
+    renamingDrop?.let { drop ->
+        AlertDialog(
+            onDismissRequest = { renamingDrop = null },
+            containerColor = SealColors.BgRaised,
+            title = { Text("Rename drop", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Stored only on this device.", color = SealColors.TextSecondary, fontSize = 12.5.sp)
+                    SealGlassTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        placeholder = "Drop label",
+                        tint = SealColors.Cyan,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.renameDrop(drop.dropId, renameText)
+                    renamingDrop = null
+                }) { Text("Save", color = SealColors.Cyan, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingDrop = null }) { Text("Cancel", color = SealColors.TextSecondary) }
+            },
+        )
     }
 
     pendingDeleteDropId?.let { id ->
         AlertDialog(
             onDismissRequest = { pendingDeleteDropId = null },
             containerColor = SealColors.BgRaised,
-            title = { Text("Remove drop from vault?", color = SealColors.TextPrimary) },
+            title = { Text("Remove drop from vault?", color = Color.White) },
             text = {
                 Text(
                     "Without the owner key you will not be able to decrypt future files uploaded to this drop.",
@@ -391,11 +550,32 @@ fun ReceiveScreen(
                 TextButton(onClick = {
                     viewModel.removeDropFromVault(id)
                     pendingDeleteDropId = null
-                }) { Text("Remove", color = SealColors.ErrorRed) }
+                }) { Text("Remove", color = SealColors.ErrorRed, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteDropId = null }) { Text("Cancel") }
+                TextButton(onClick = { pendingDeleteDropId = null }) { Text("Cancel", color = SealColors.TextSecondary) }
             },
         )
+    }
+}
+
+@Composable
+private fun SquareDropAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(shape)
+            .background(tint.copy(alpha = 0.11f))
+            .border(1.dp, tint.copy(alpha = 0.24f), shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }

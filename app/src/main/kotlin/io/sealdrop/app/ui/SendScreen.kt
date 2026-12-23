@@ -1,9 +1,16 @@
 package io.sealdrop.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,24 +20,38 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TextSnippet
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,31 +60,53 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
+import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.GlowPrimaryButton
-import io.sealdrop.app.theme.LinkCopyBox
-import io.sealdrop.app.theme.SealBadge
+import io.sealdrop.app.theme.MorphingCopyButton
 import io.sealdrop.app.theme.SealCard
+import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealScreenHeader
 import io.sealdrop.app.theme.SealSectionLabel
-import io.sealdrop.app.theme.SecureClipboard
+import io.sealdrop.app.theme.SubtleDivider
 import io.sealdrop.app.transfer.ProtectionMode
+import io.sealdrop.core.crypto.Padding
 import io.sealdrop.core.crypto.PaddingLevel
+import io.sealdrop.core.crypto.PassphraseCrypto
 
-private val SEND_EXPIRIES = listOf(
-    "open-once" to "Open once",
+private val SEND_EXPIRY_OPTIONS = listOf(
+    "open-once" to "Once",
     "1h" to "1h",
     "today" to "Today",
-    "3d" to "3 days",
-    "7d" to "7 days",
+    "3d" to "3d",
+    "7d" to "7d",
+)
+
+private val PROTECTION_OPTIONS = listOf(
+    ProtectionMode.LINK_ONLY to "None",
+    ProtectionMode.PASSPHRASE to "Passphrase",
+    ProtectionMode.ACCESS_CODE to "Code",
+)
+
+private val PADDING_OPTIONS = listOf(
+    PaddingLevel.STANDARD to "Standard",
+    PaddingLevel.ENHANCED to "Enhanced",
+    PaddingLevel.MAXIMUM to "Maximum",
 )
 
 @Composable
@@ -74,277 +117,740 @@ fun SendScreen(
     val context = LocalContext.current
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
     val selectedFiles by viewModel.sendFiles.collectAsState()
-    val outcome by viewModel.sendOutcome.collectAsState()
-    val handoff by viewModel.sendHandoff.collectAsState()
+    val vaultState by viewModel.vaultState.collectAsState()
     val busy by viewModel.sendBusy.collectAsState()
-    val activeTransfer by viewModel.activeTransfer.collectAsState()
 
     var expiryPreset by remember { mutableStateOf("open-once") }
     var paddingLevel by remember { mutableStateOf(PaddingLevel.STANDARD) }
     var protectionMode by remember { mutableStateOf(ProtectionMode.LINK_ONLY) }
     var passphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var accessCode by remember { mutableStateOf(PassphraseCrypto.generateAccessCode()) }
     var note by remember { mutableStateOf("") }
     var wantDeleteLink by remember { mutableStateOf(true) }
-    var showQrDialog by remember { mutableStateOf(false) }
+    var showMoreOptions by remember { mutableStateOf(false) }
+    var showSecretTextSheet by remember { mutableStateOf(false) }
+    var qrPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    val picker = rememberLauncherForActivityResult(
+    val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.addSendUris(uris, replace = false)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        SealScreenHeader(
-            title = stringResource(R.string.tab_send),
-            subtitle = stringResource(R.string.send_subtitle),
-        )
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(25),
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.addSendUris(uris, replace = false)
+    }
 
-        if (activeTransfer != null && busy) {
-            ActiveTransferCard(progress = activeTransfer!!, onCancel = viewModel::cancelTransfer)
-        }
+    val hasFiles = selectedFiles.isNotEmpty()
+    val totalSizeBytes = selectedFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val limitLabel = if (!vaultState.plusToken.isNullOrBlank()) "25 GB" else "2 GB"
+    val canSend = hasFiles && (protectionMode != ProtectionMode.PASSPHRASE || passphrase.length >= 8)
 
-        SealCard {
-            SealSectionLabel("Files", Icons.Filled.AttachFile)
-            if (selectedFiles.isEmpty()) {
-                Text(
-                    text = "Pick one or more files, or share directly from any app via Android Share Sheet. Multiple files are bundled into a single encrypted ZIP.",
-                    color = SealColors.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else {
-                selectedFiles.forEach { file ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(top = 14.dp, bottom = if (hasFiles) 104.dp else 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SealScreenHeader(
+                title = stringResource(R.string.tab_send),
+                subtitle = "End-to-end encrypted. Your key never leaves this device.",
+                compact = hasFiles,
+                onSettingsClick = viewModel::openSettings,
+            )
+
+            if (!hasFiles) {
+                // Hero Drop Zone Card matching iOS logoAndPickerButton
+                SealCard(
+                    contentPadding = 0.dp,
+                    modifier = Modifier.clickable(enabled = !busy) {
+                        filePicker.launch(arrayOf("*/*"))
+                    },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 34.dp, horizontal = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_sealdrop_logo),
+                                contentDescription = "SealDrop",
+                                modifier = Modifier.size(52.dp),
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
-                                text = file.name,
-                                color = SealColors.TextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                                text = "Drop or choose files",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = if (file.sizeBytes > 0) Formatters.formatBytes(file.sizeBytes) else "Unknown size",
+                                text = "Up to $limitLabel · End-to-end encrypted",
                                 color = SealColors.TextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 12.5.sp,
                             )
                         }
                     }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { picker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy,
+
+                // Quick Input Row: Photos or videos + Secret text
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Filled.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(
-                        if (selectedFiles.isEmpty()) "Choose Files" else "Add More",
-                        modifier = Modifier.padding(start = 6.dp),
+                    QuickActionTile(
+                        label = "Photos or videos",
+                        icon = Icons.Rounded.PhotoLibrary,
+                        tint = SealColors.Cyan,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            mediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                            )
+                        },
+                    )
+                    QuickActionTile(
+                        label = "Secret text",
+                        icon = Icons.Rounded.Description,
+                        tint = SealColors.Indigo,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showSecretTextSheet = true },
                     )
                 }
-                if (selectedFiles.isNotEmpty() && !busy) {
-                    IconButton(onClick = viewModel::clearSendFiles) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear files", tint = SealColors.TextSecondary)
+
+                // Recent Sent Section
+                if (vaultState.recentSends.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SealSectionLabel("Recent sent", Icons.Rounded.History, tint = SealColors.Accent)
+                        Text(
+                            text = "${vaultState.recentSends.size}",
+                            color = SealColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    vaultState.recentSends.forEach { record ->
+                        SealCard(contentPadding = 14.dp) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FileTypeBadge(filename = record.filename, size = 42.dp)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = record.filename,
+                                        color = SealColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatBytes(record.sizeBytes)} · ${Formatters.relativeExpiry(record.expiresAt)}",
+                                        color = SealColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .clickable { viewModel.removeRecentSend(record.fileId) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = SealColors.TextTertiary, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                            if (record.isProtected || record.hasNote) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (record.isProtected) {
+                                        SealChip("Protected", icon = Icons.Rounded.Lock, tint = SealColors.Indigo)
+                                    }
+                                    if (record.hasNote) {
+                                        SealChip("Note", icon = Icons.Rounded.TextSnippet, tint = SealColors.Cyan)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                record.shareUrl?.let { url ->
+                                    SmallCircleAction(
+                                        icon = Icons.Rounded.QrCode2,
+                                        tint = SealColors.Accent,
+                                        contentDescription = "Show QR",
+                                        onClick = { qrPayload = record.filename to url },
+                                    )
+                                    SmallCircleAction(
+                                        icon = Icons.Rounded.Share,
+                                        tint = SealColors.TextSecondary,
+                                        contentDescription = "Share link",
+                                        onClick = { sharePlainText(context, record.filename, url) },
+                                    )
+                                    MorphingCopyButton(
+                                        textToCopy = url,
+                                        label = record.filename,
+                                        tint = SealColors.Accent,
+                                        context = context,
+                                        modifier = Modifier.size(32.dp),
+                                        onCopied = { viewModel.showMessage(copiedMessage) },
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                record.deleteUrl?.let { deleteUrl ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(SealColors.ErrorRed.copy(alpha = 0.11f))
+                                            .border(1.dp, SealColors.ErrorRed.copy(alpha = 0.26f), CircleShape)
+                                            .clickable { viewModel.handleIncomingUrlOrCode(deleteUrl) }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = SealColors.ErrorRed, modifier = Modifier.size(13.dp))
+                                        Text("Revoke", color = SealColors.ErrorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Selected File Card
+                val primary = selectedFiles.first()
+                SealCard(contentPadding = 14.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FileTypeBadge(filename = primary.name, size = 46.dp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = if (selectedFiles.size == 1) primary.name else "${selectedFiles.size} items selected",
+                                color = SealColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Text(
+                                    text = if (totalSizeBytes > 0L) Formatters.formatBytes(totalSizeBytes) else "Unknown size",
+                                    color = SealColors.TextSecondary,
+                                    fontSize = 12.5.sp,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(SealColors.Success),
+                                )
+                                Text("Ready", color = SealColors.Success, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.07f))
+                                .border(1.dp, SealColors.Border, CircleShape)
+                                .clickable(onClick = viewModel::clearSendFiles),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = SealColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (selectedFiles.size > 1) {
+                            SealChip(
+                                text = "${selectedFiles.size} files bundled (ZIP)",
+                                icon = Icons.Rounded.Archive,
+                                tint = SealColors.Indigo,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "+ Add more",
+                            color = SealColors.Accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { filePicker.launch(arrayOf("*/*")) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                // Expiry Card
+                SealCard(contentPadding = 14.dp) {
+                    SealSectionLabel("Expiry", Icons.Rounded.Schedule, tint = SealColors.Accent)
+                    SealSegmentedControl(
+                        options = SEND_EXPIRY_OPTIONS,
+                        selected = expiryPreset,
+                        onSelect = { expiryPreset = it },
+                    )
+                }
+
+                // Protection Card
+                SealCard(tint = SealColors.Indigo, contentPadding = 14.dp) {
+                    SealSectionLabel("Protection", Icons.Rounded.Shield, tint = SealColors.Indigo)
+                    SealSegmentedControl(
+                        options = PROTECTION_OPTIONS,
+                        selected = protectionMode,
+                        onSelect = { protectionMode = it },
+                    )
+
+                    AnimatedVisibility(visible = protectionMode == ProtectionMode.PASSPHRASE) {
+                        val ready = passphrase.length >= 8
+                        val fieldTint = when {
+                            passphrase.isEmpty() -> SealColors.Indigo
+                            ready -> SealColors.Success
+                            else -> SealColors.ErrorRed
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SealGlassTextField(
+                                value = passphrase,
+                                onValueChange = { passphrase = it },
+                                placeholder = "Min 8 characters",
+                                tint = fieldTint,
+                                monospace = true,
+                                masked = !showPassphrase,
+                                trailingContent = {
+                                    Icon(
+                                        imageVector = if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showPassphrase) "Hide" else "Show",
+                                        tint = SealColors.TextSecondary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { showPassphrase = !showPassphrase },
+                                    )
+                                },
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val filledCount = minOf(passphrase.length, 8)
+                                repeat(8) { idx ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(3.5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    idx < filledCount && ready -> SealColors.Success
+                                                    idx < filledCount -> SealColors.WarningAmber
+                                                    else -> Color.White.copy(alpha = 0.08f)
+                                                },
+                                            ),
+                                    )
+                                }
+                            }
+                            if (passphrase.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (ready) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = if (ready) SealColors.Success else SealColors.ErrorRed,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (ready) "Passphrase ready" else "${passphrase.length} / 8 characters minimum",
+                                        color = if (ready) SealColors.Success else SealColors.ErrorRed,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = protectionMode == ProtectionMode.ACCESS_CODE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(SealColors.FieldFill)
+                                .border(1.dp, SealColors.Border, RoundedCornerShape(15.dp))
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = SealColors.Indigo, modifier = Modifier.size(17.dp))
+                            Text(
+                                text = accessCode,
+                                color = SealColors.Accent,
+                                fontSize = 17.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SmallCircleAction(
+                                icon = Icons.Rounded.Refresh,
+                                tint = SealColors.TextSecondary,
+                                contentDescription = "Regenerate code",
+                                onClick = { accessCode = PassphraseCrypto.generateAccessCode() },
+                            )
+                            MorphingCopyButton(
+                                textToCopy = accessCode,
+                                label = "Access code",
+                                tint = SealColors.Accent,
+                                context = context,
+                                onCopied = { viewModel.showMessage(copiedMessage) },
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible More Options Card
+                val chevronAngle by animateFloatAsState(
+                    targetValue = if (showMoreOptions) 180f else 0f,
+                    label = "moreChevron",
+                )
+                val summaryParts = buildList {
+                    if (wantDeleteLink) add("Delete link")
+                    if (note.isNotBlank()) add("Note")
+                    add("${paddingLevel.id.replaceFirstChar(Char::uppercase)} padding")
+                }
+
+                SealCard(contentPadding = 14.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showMoreOptions = !showMoreOptions },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SealColors.Cyan.copy(alpha = if (showMoreOptions) 0.18f else 0.10f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = if (showMoreOptions) SealColors.Cyan else SealColors.TextSecondary,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("More options", color = SealColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(summaryParts.joinToString(" · "), color = SealColors.TextTertiary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(
+                            Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = SealColors.TextTertiary,
+                            modifier = Modifier.rotate(chevronAngle),
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showMoreOptions) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            SubtleDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(SealColors.ErrorRed.copy(alpha = if (wantDeleteLink) 0.18f else 0.08f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = if (wantDeleteLink) SealColors.ErrorRed else SealColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Delete link", color = SealColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text("Allow revoking this file later", color = SealColors.TextTertiary, fontSize = 12.sp)
+                                }
+                                Switch(
+                                    checked = wantDeleteLink,
+                                    onCheckedChange = { wantDeleteLink = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedTrackColor = SealColors.ErrorRed.copy(alpha = 0.7f),
+                                        checkedThumbColor = Color.White,
+                                    ),
+                                )
+                            }
+
+                            SubtleDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SealSectionLabel("Encrypted note", Icons.Rounded.TextSnippet, tint = SealColors.Cyan)
+                                SealGlassTextField(
+                                    value = note,
+                                    onValueChange = { note = it },
+                                    placeholder = "Optional note (encrypted with file)",
+                                    tint = SealColors.Cyan,
+                                    singleLine = false,
+                                    minLines = 2,
+                                    maxLines = 4,
+                                )
+                            }
+
+                            SubtleDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SealSectionLabel("Size privacy (padding)", Icons.Rounded.Shield, tint = SealColors.Indigo)
+                                SealSegmentedControl(
+                                    options = PADDING_OPTIONS,
+                                    selected = paddingLevel,
+                                    onSelect = { paddingLevel = it },
+                                )
+                                if (totalSizeBytes > 0L) {
+                                    val targetBytes = Padding.targetSizeForLevel(totalSizeBytes, paddingLevel) ?: totalSizeBytes
+                                    Text(
+                                        text = "Uploads as ${Formatters.formatBytes(targetBytes)}",
+                                        color = SealColors.Cyan,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        SealCard {
-            SealSectionLabel("Expiry & Padding", Icons.Filled.Security)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Sticky bottom gradient CTA bar when files selected
+        if (hasFiles) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, SealColors.BgDeep.copy(alpha = 0.90f), SealColors.BgDeep),
+                        ),
+                    )
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
-                SEND_EXPIRIES.forEach { (preset, label) ->
-                    FilterChip(
-                        selected = expiryPreset == preset,
-                        onClick = { expiryPreset = preset },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            Text("Size padding", color = SealColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PaddingLevel.entries.forEach { level ->
-                    FilterChip(
-                        selected = paddingLevel == level,
-                        onClick = { paddingLevel = level },
-                        label = { Text(level.id.replaceFirstChar(Char::uppercase)) },
-                    )
-                }
+                GlowPrimaryButton(
+                    text = "Send encrypted file",
+                    icon = Icons.Rounded.Shield,
+                    enabled = canSend,
+                    loading = busy,
+                    onClick = {
+                        onRequestNotifications()
+                        viewModel.startSend(
+                            expiryPreset = expiryPreset,
+                            paddingLevel = paddingLevel,
+                            protectionMode = protectionMode,
+                            passphrase = passphrase,
+                            preGeneratedAccessCode = if (protectionMode == ProtectionMode.ACCESS_CODE) accessCode else null,
+                            note = note,
+                            wantDeleteLink = wantDeleteLink,
+                        )
+                    },
+                )
             }
         }
+    }
 
-        SealCard {
-            SealSectionLabel("Protection", Icons.Filled.Lock)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = protectionMode == ProtectionMode.LINK_ONLY,
-                    onClick = { protectionMode = ProtectionMode.LINK_ONLY },
-                    label = { Text("Link only") },
-                )
-                FilterChip(
-                    selected = protectionMode == ProtectionMode.PASSPHRASE,
-                    onClick = { protectionMode = ProtectionMode.PASSPHRASE },
-                    label = { Text("Passphrase") },
-                )
-                FilterChip(
-                    selected = protectionMode == ProtectionMode.ACCESS_CODE,
-                    onClick = { protectionMode = ProtectionMode.ACCESS_CODE },
-                    label = { Text("Access code") },
-                )
-            }
-            if (protectionMode == ProtectionMode.PASSPHRASE) {
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Passphrase (min 8 chars)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("Optional encrypted note") },
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Include revoke/delete link", color = SealColors.TextPrimary)
-                Switch(checked = wantDeleteLink, onCheckedChange = { wantDeleteLink = it })
-            }
-        }
-
-        GlowPrimaryButton(
-            text = "Encrypt & Send",
-            icon = Icons.Filled.CloudUpload,
-            enabled = selectedFiles.isNotEmpty(),
-            loading = busy,
-            onClick = {
-                onRequestNotifications()
-                viewModel.startSend(
-                    expiryPreset = expiryPreset,
-                    paddingLevel = paddingLevel,
-                    protectionMode = protectionMode,
-                    passphrase = passphrase,
-                    note = note,
-                    wantDeleteLink = wantDeleteLink,
-                )
+    if (showSecretTextSheet) {
+        SecretTextComposerSheet(
+            onDismiss = { showSecretTextSheet = false },
+            onPrepare = { name, body ->
+                viewModel.prepareSecretText(name, body) {
+                    showSecretTextSheet = false
+                }
             },
         )
+    }
 
-        outcome?.let { result ->
-            SealCard(borderColor = SealColors.Success.copy(alpha = 0.45f)) {
+    qrPayload?.let { (title, url) ->
+        QrCodeDialog(
+            title = title,
+            subtitle = "Scan with SealDrop or Camera — works offline",
+            content = url,
+            onDismiss = { qrPayload = null },
+        )
+    }
+}
+
+@Composable
+private fun QuickActionTile(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(SealColors.CardFill)
+            .border(1.dp, tint.copy(alpha = 0.25f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+        Text(
+            text = label,
+            color = SealColors.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun SmallCircleAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.25f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(16.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SecretTextComposerSheet(
+    onDismiss: () -> Unit,
+    onPrepare: (filename: String, content: String) -> Unit,
+) {
+    var filename by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    val byteCount = text.toByteArray(Charsets.UTF_8).size
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SealColors.BgDeep,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Secret text", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = SealColors.TextSecondary)
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SealSectionLabel("Filename (optional)", Icons.Rounded.Description, tint = SealColors.Indigo)
+                SealGlassTextField(
+                    value = filename,
+                    onValueChange = { filename = it },
+                    placeholder = "secret-note.txt",
+                    tint = SealColors.Indigo,
+                    monospace = true,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    SealSectionLabel("Secret text", Icons.Rounded.Lock, tint = SealColors.Indigo)
                     Text(
-                        text = "Encrypted Link Ready",
-                        color = SealColors.Success,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = Formatters.formatBytes(byteCount.toLong()),
+                        color = SealColors.TextTertiary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
                     )
-                    SealBadge("AES-256-GCM", tint = SealColors.Success)
                 }
-                LinkCopyBox(
-                    label = "Share link",
-                    value = result.shareUrl,
-                    onCopy = {
-                        SecureClipboard.copy(context, "SealDrop link", result.shareUrl, sensitive = true)
-                        viewModel.showMessage(copiedMessage)
-                    },
+                SealGlassTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = "Write a password, recovery note, or snippet…",
+                    tint = SealColors.Indigo,
+                    monospace = true,
+                    singleLine = false,
+                    minLines = 7,
+                    maxLines = 12,
                 )
-                result.accessCode?.let { code ->
-                    LinkCopyBox(
-                        label = "Access code (share separately)",
-                        value = code,
-                        tint = SealColors.Cyan,
-                        onCopy = {
-                            SecureClipboard.copy(context, "SealDrop access code", code, sensitive = true)
-                            viewModel.showMessage(copiedMessage)
-                        },
-                    )
-                }
-                result.deleteUrl?.let { deleteUrl ->
-                    LinkCopyBox(
-                        label = "Revoke / delete link (keep private)",
-                        value = deleteUrl,
-                        isWarning = true,
-                        onCopy = {
-                            SecureClipboard.copy(context, "SealDrop delete link", deleteUrl, sensitive = true)
-                            viewModel.showMessage(copiedMessage)
-                        },
-                    )
-                }
-                handoff?.let { code ->
-                    LinkCopyBox(
-                        label = "10-min Handoff code",
-                        value = code.code,
-                        tint = SealColors.Cyan,
-                        onCopy = {
-                            SecureClipboard.copy(context, "SealDrop handoff", code.code, sensitive = true)
-                            viewModel.showMessage(copiedMessage)
-                        },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { sharePlainText(context, result.filename, result.shareUrl) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Share", modifier = Modifier.padding(start = 6.dp))
-                    }
-                    OutlinedButton(
-                        onClick = { showQrDialog = true },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("QR", modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
-                if (handoff == null) {
-                    OutlinedButton(
-                        onClick = viewModel::createSendHandoff,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Filled.Smartphone, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Create 10-min Handoff Code", modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
             }
+
+            Spacer(Modifier.height(2.dp))
+            GlowPrimaryButton(
+                text = "Prepare encrypted text",
+                icon = Icons.Rounded.Shield,
+                enabled = text.trim().isNotEmpty(),
+                onClick = { onPrepare(filename, text) },
+            )
         }
-
-        Spacer(Modifier.height(16.dp))
-    }
-
-    if (showQrDialog && outcome != null) {
-        QrCodeDialog(
-            title = "Scan to open file",
-            content = outcome!!.shareUrl,
-            onDismiss = { showQrDialog = false },
-        )
     }
 }

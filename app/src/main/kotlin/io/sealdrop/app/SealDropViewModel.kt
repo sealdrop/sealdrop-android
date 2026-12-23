@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.sealdrop.app.security.ServerUrlValidator
 import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.app.security.VaultSendRecord
 import io.sealdrop.app.security.VaultState
 import io.sealdrop.app.transfer.DecryptedOwnerFile
 import io.sealdrop.app.transfer.HandoffOutcome
@@ -33,7 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class SealTab { SEND, RECEIVE, OPEN, SETTINGS }
+enum class SealTab { SEND, RECEIVE, OPEN }
 
 data class SelectedFileItem(
     val uri: Uri,
@@ -92,6 +93,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     private val _selectedTab = MutableStateFlow(SealTab.SEND)
     val selectedTab: StateFlow<SealTab> = _selectedTab.asStateFlow()
 
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
@@ -100,8 +104,12 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     val sendFiles: StateFlow<List<SelectedFileItem>> = _sendFiles.asStateFlow()
     private val _sendOutcome = MutableStateFlow<SendOutcome?>(null)
     val sendOutcome: StateFlow<SendOutcome?> = _sendOutcome.asStateFlow()
+    private val _showSendResultSheet = MutableStateFlow(false)
+    val showSendResultSheet: StateFlow<Boolean> = _showSendResultSheet.asStateFlow()
     private val _sendHandoff = MutableStateFlow<HandoffOutcome?>(null)
     val sendHandoff: StateFlow<HandoffOutcome?> = _sendHandoff.asStateFlow()
+    private val _sendHandoffBusy = MutableStateFlow(false)
+    val sendHandoffBusy: StateFlow<Boolean> = _sendHandoffBusy.asStateFlow()
     private val _sendBusy = MutableStateFlow(false)
     val sendBusy: StateFlow<Boolean> = _sendBusy.asStateFlow()
 
@@ -142,6 +150,14 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         _selectedTab.value = tab
     }
 
+    fun openSettings() {
+        _showSettings.value = true
+    }
+
+    fun closeSettings() {
+        _showSettings.value = false
+    }
+
     fun consumeMessage() {
         _message.value = null
     }
@@ -170,15 +186,44 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }
             _sendFiles.value = if (replace) items else (_sendFiles.value + items).distinctBy { it.uri }
             _sendOutcome.value = null
+            _showSendResultSheet.value = false
             _sendHandoff.value = null
             _selectedTab.value = SealTab.SEND
+        }
+    }
+
+    fun prepareSecretText(filename: String, content: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                transfers.createTempSecretTextFile(filename, content)
+            }.onSuccess { uri ->
+                addSendUris(listOf(uri), replace = true)
+                onDone()
+            }.onFailure { err ->
+                _message.value = err.message ?: "Could not prepare secret text."
+            }
         }
     }
 
     fun clearSendFiles() {
         _sendFiles.value = emptyList()
         _sendOutcome.value = null
+        _showSendResultSheet.value = false
         _sendHandoff.value = null
+    }
+
+    fun dismissSendResult(resetForAnother: Boolean = true) {
+        _showSendResultSheet.value = false
+        if (resetForAnother) {
+            _sendFiles.value = emptyList()
+            _sendOutcome.value = null
+            _sendHandoff.value = null
+        }
+    }
+
+    fun removeRecentSend(fileId: String) {
+        vault.removeSend(fileId)
+        _message.value = "Removed from recent sends."
     }
 
     fun startSend(
@@ -186,6 +231,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         paddingLevel: PaddingLevel,
         protectionMode: ProtectionMode,
         passphrase: String,
+        preGeneratedAccessCode: String?,
         note: String,
         wantDeleteLink: Boolean,
     ) {
@@ -208,13 +254,29 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     paddingLevel = paddingLevel,
                     protectionMode = protectionMode,
                     passphrase = passphrase,
+                    preGeneratedAccessCode = preGeneratedAccessCode,
                     note = note,
                     wantDeleteLink = wantDeleteLink,
                     plusToken = state.plusToken,
                 )
             }.onSuccess { outcome ->
                 _sendOutcome.value = outcome
-                _message.value = "Encrypted link ready."
+                _showSendResultSheet.value = true
+                if (vaultState.value.rememberRecentSends) {
+                    vault.addSend(
+                        VaultSendRecord(
+                            fileId = outcome.fileId,
+                            filename = outcome.filename,
+                            sizeBytes = outcome.sizeBytes,
+                            expiresAt = outcome.expiresAt,
+                            shareUrl = outcome.shareUrl,
+                            deleteUrl = outcome.deleteUrl,
+                            isProtected = outcome.protectionMode != ProtectionMode.LINK_ONLY,
+                            hasNote = outcome.hasNote,
+                            createdAtEpochMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
             }.onFailure { err ->
                 if (err !is CancellationException) {
                     _message.value = err.message ?: "Send failed."
@@ -226,6 +288,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
 
     fun createSendHandoff() {
         val url = _sendOutcome.value?.shareUrl ?: return
+        _sendHandoffBusy.value = true
         viewModelScope.launch {
             runCatching {
                 transfers.createHandoffCode(clientFor(), url)
@@ -234,6 +297,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }.onFailure { err ->
                 _message.value = err.message ?: "Could not create handoff code."
             }
+            _sendHandoffBusy.value = false
         }
     }
 
@@ -253,7 +317,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess { entry ->
                 vault.addDrop(entry)
-                _message.value = "Receive drop created and saved in Keystore Vault."
+                _message.value = "Drop created and saved in Keystore Vault."
             }.onFailure { err ->
                 if (err !is CancellationException) {
                     _message.value = err.message ?: "Could not create receive drop."
@@ -261,6 +325,14 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }
             _receiveBusy.value = false
         }
+    }
+
+    fun renameDrop(dropId: String, newLabel: String) {
+        vault.renameDrop(dropId, newLabel)
+        _ownerInbox.value = _ownerInbox.value?.let {
+            if (it.dropId == dropId) it.copy(label = newLabel.trim().ifEmpty { "Drop ${dropId.take(6)}" }) else it
+        }
+        _message.value = "Drop renamed."
     }
 
     fun createDropHandoff(drop: VaultDropEntry) {
@@ -338,7 +410,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         )
         vault.addDrop(entry)
         _ownerInbox.value = inbox.copy(savedToVault = true)
-        _message.value = "Owner link saved to Keystore Vault."
+        _message.value = "Owner key saved to Keystore Vault."
     }
 
     fun closeOwnerInbox() {
@@ -419,7 +491,6 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     error = null,
                 )
                 _message.value = "Uploaded encrypted file to drop."
-                // Refresh count
                 runCatching {
                     withContext(Dispatchers.IO) { clientFor(current.origin).getReceiveSession(current.dropId) }
                 }.onSuccess { refreshed ->
@@ -620,6 +691,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onSuccess {
                 _deleteState.value = current.copy(isLoading = false, deleted = true)
+                vault.removeSend(current.link.fileId)
                 _message.value = "File deleted and link revoked."
             }.onFailure { err ->
                 _deleteState.value = current.copy(isLoading = false, error = err.message ?: "Delete failed.")
@@ -674,6 +746,10 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
 
     fun setFlagSecure(enabled: Boolean) {
         vault.updateFlagSecure(enabled)
+    }
+
+    fun setRememberRecentSends(enabled: Boolean) {
+        vault.updateRememberRecentSends(enabled)
     }
 
     fun wipeVault() {

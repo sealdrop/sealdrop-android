@@ -1,6 +1,10 @@
 package io.sealdrop.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,20 +14,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,23 +44,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
 import io.sealdrop.app.qr.QrScannerDialog
+import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
+import io.sealdrop.app.theme.GlassIconBadge
 import io.sealdrop.app.theme.GlowPrimaryButton
-import io.sealdrop.app.theme.SealBadge
 import io.sealdrop.app.theme.SealCard
+import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealScreenHeader
 import io.sealdrop.app.theme.SealSectionLabel
+import io.sealdrop.app.theme.SealStatusBanner
 import io.sealdrop.app.theme.SecureClipboard
+import io.sealdrop.core.crypto.HandoffCrypto
+import io.sealdrop.core.crypto.SealDropLink
+import io.sealdrop.core.crypto.SealDropLinks
 
 @Composable
 fun OpenScreen(
@@ -58,99 +80,176 @@ fun OpenScreen(
     val context = LocalContext.current
     val input by viewModel.openInput.collectAsState()
     val busy by viewModel.openBusy.collectAsState()
-    val activeTransfer by viewModel.activeTransfer.collectAsState()
     val pendingSecret by viewModel.pendingSecretLink.collectAsState()
     val preview by viewModel.openPreview.collectAsState()
     val lastDownload by viewModel.lastDownload.collectAsState()
     val deleteState by viewModel.deleteState.collectAsState()
 
     var secret by remember { mutableStateOf("") }
+    var showSecret by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var confirmRevoke by remember { mutableStateOf(false) }
+
+    val parsedLink = remember(input) { SealDropLinks.parse(input) }
+    val parsedHandoff = remember(input) { HandoffCrypto.parseHandoffCode(input) }
+    val strippedLen = remember(input) {
+        input.uppercase().replace(" ", "").replace("-", "").length
+    }
+    val looksLikeUrl = input.trim().startsWith("http://") || input.trim().startsWith("https://")
+    val buttonTitle = when {
+        parsedLink is SealDropLink.Send -> "Open download"
+        parsedLink is SealDropLink.ReceiveDrop -> "Open drop"
+        parsedLink is SealDropLink.Owner -> "Open owner inbox"
+        parsedLink is SealDropLink.Delete -> "Inspect revoke link"
+        else -> "Open link"
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SealScreenHeader(
             title = stringResource(R.string.tab_open),
-            subtitle = stringResource(R.string.open_subtitle),
+            subtitle = "Paste a SealDrop link, enter a handoff code, or scan a QR code.",
+            onSettingsClick = viewModel::openSettings,
         )
-
-        if (activeTransfer != null && busy) {
-            ActiveTransferCard(progress = activeTransfer!!, onCancel = viewModel::cancelTransfer)
-        }
 
         lastDownload?.let { dl ->
             SavedDownloadCard(download = dl, context = context, onDismiss = viewModel::dismissLastDownload)
         }
 
-        SealCard {
-            SealSectionLabel("Link or Handoff Code", Icons.Filled.LockOpen)
-            OutlinedTextField(
+        // Focused glowing link / handoff input card matching iOS HandoffView
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SealGlassTextField(
                 value = input,
                 onValueChange = viewModel::updateOpenInput,
-                label = { Text("https://sealdrop.io/s/... or ABCDEF 123 456 789") },
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val pasted = SecureClipboard.readText(context)
-                        if (pasted != null) {
-                            viewModel.handleIncomingUrlOrCode(pasted)
-                        } else {
-                            viewModel.showMessage("Clipboard is empty.")
+                placeholder = "Link or handoff code",
+                leadingIcon = Icons.Rounded.Keyboard,
+                tint = SealColors.Indigo,
+                monospace = true,
+                trailingContent = {
+                    if (input.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                .clickable {
+                                    val pasted = SecureClipboard.readText(context)
+                                    if (pasted != null) {
+                                        viewModel.handleIncomingUrlOrCode(pasted)
+                                    } else {
+                                        viewModel.showMessage("Clipboard is empty.")
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = SealColors.Accent, modifier = Modifier.size(13.dp))
+                            Text("Paste", color = SealColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Paste", modifier = Modifier.padding(start = 6.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear",
+                            tint = SealColors.TextTertiary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable {
+                                    viewModel.updateOpenInput("")
+                                    viewModel.resetOpenState()
+                                },
+                        )
+                    }
+                },
+            )
+
+            if (input.isNotBlank()) {
+                val (statusIcon, statusText, statusColor) = when {
+                    parsedLink is SealDropLink.Send -> Triple(Icons.Rounded.CheckCircle, "Download link — ready to open", SealColors.Success)
+                    parsedLink is SealDropLink.ReceiveDrop -> Triple(Icons.Rounded.CheckCircle, "Receive drop link — ready to upload", SealColors.Success)
+                    parsedLink is SealDropLink.Owner -> Triple(Icons.Rounded.CheckCircle, "Owner inbox link — ready to open", SealColors.Success)
+                    parsedLink is SealDropLink.Delete -> Triple(Icons.Rounded.CheckCircle, "Revoke link — ready to inspect", SealColors.Success)
+                    parsedHandoff != null -> Triple(Icons.Rounded.CheckCircle, "Valid handoff code — ready to open", SealColors.Success)
+                    looksLikeUrl -> Triple(Icons.Rounded.Link, "Paste a SealDrop /s/ or /r/ link (with #key= for downloads)", SealColors.WarningAmber)
+                    else -> Triple(Icons.Rounded.Tag, "${minOf(strippedLen, 15)} / 15 characters", SealColors.TextTertiary)
                 }
-                OutlinedButton(
-                    onClick = { showScanner = true },
-                    modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Scan QR", modifier = Modifier.padding(start = 6.dp))
+                    Icon(statusIcon, contentDescription = null, tint = statusColor, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        fontSize = 12.sp,
+                        fontFamily = if (!looksLikeUrl && parsedLink == null && parsedHandoff == null) FontFamily.Monospace else FontFamily.Default,
+                    )
                 }
             }
-            GlowPrimaryButton(
-                text = "Open",
-                icon = Icons.Filled.LockOpen,
-                enabled = input.isNotBlank(),
-                loading = busy && pendingSecret == null && preview == null,
-                onClick = { viewModel.handleIncomingUrlOrCode(input) },
-            )
         }
 
+        // Scan QR Action Card matching iOS HandoffView
+        SealCard(
+            tint = SealColors.Cyan,
+            contentPadding = 14.dp,
+            modifier = Modifier.clickable { showScanner = true },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GlassIconBadge(Icons.Rounded.QrCodeScanner, tint = SealColors.Cyan, size = 40.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Scan QR code", color = SealColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Scan a SealDrop link or handoff QR code", color = SealColors.TextTertiary, fontSize = 12.sp)
+                }
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = SealColors.TextTertiary)
+            }
+        }
+
+        GlowPrimaryButton(
+            text = buttonTitle,
+            icon = Icons.Rounded.LockOpen,
+            enabled = parsedLink != null || parsedHandoff != null,
+            loading = busy && pendingSecret == null && preview == null,
+            onClick = { viewModel.handleIncomingUrlOrCode(input) },
+        )
+
+        // Passphrase / Access Code Unlock Card
         pendingSecret?.let { link ->
-            SealCard(borderColor = SealColors.WarningAmber.copy(alpha = 0.40f)) {
+            SealCard(tint = SealColors.WarningAmber, borderColor = SealColors.WarningAmber.copy(alpha = 0.40f)) {
                 SealSectionLabel(
-                    if (link.isAccessCode) "Access Code Required" else "Passphrase Required",
-                    Icons.Filled.Lock,
+                    if (link.isAccessCode) "Access code required" else "Passphrase required",
+                    Icons.Rounded.Lock,
                     tint = SealColors.WarningAmber,
                 )
-                OutlinedTextField(
+                SealGlassTextField(
                     value = secret,
                     onValueChange = { secret = it },
-                    label = { Text(if (link.isAccessCode) "XXXX-XXXX" else "Passphrase") },
-                    visualTransformation = if (link.isAccessCode) {
-                        androidx.compose.ui.text.input.VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = if (link.isAccessCode) "XXXX-XXXX" else "Enter passphrase",
+                    tint = SealColors.WarningAmber,
+                    monospace = true,
+                    masked = !link.isAccessCode && !showSecret,
+                    trailingContent = if (!link.isAccessCode) {
+                        {
+                            Icon(
+                                imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showSecret) "Hide" else "Show",
+                                tint = SealColors.TextSecondary,
+                                modifier = Modifier.size(20.dp).clickable { showSecret = !showSecret },
+                            )
+                        }
+                    } else null,
                 )
                 GlowPrimaryButton(
-                    text = "Unlock Metadata",
-                    icon = Icons.Filled.LockOpen,
+                    text = "Unlock metadata",
+                    icon = Icons.Rounded.LockOpen,
                     enabled = secret.isNotBlank(),
                     loading = busy,
                     onClick = {
@@ -161,42 +260,50 @@ fun OpenScreen(
             }
         }
 
+        // Decrypted File Preview Card
         preview?.let { item ->
-            SealCard(borderColor = SealColors.Success.copy(alpha = 0.40f)) {
+            SealCard(tint = SealColors.Success, borderColor = SealColors.Success.copy(alpha = 0.40f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = item.metadata.filename,
-                        color = SealColors.TextPrimary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SealBadge(Formatters.formatBytes(item.metadata.sizeBytes), tint = SealColors.Cyan)
-                }
-                Text(
-                    text = buildString {
-                        append("Expires: ")
-                        append(item.expiresAt.take(16).replace('T', ' '))
-                        if (item.remainingDownloads > 0) {
-                            append(" · ${item.remainingDownloads} download(s) left")
+                    FileTypeBadge(filename = item.metadata.filename, size = 46.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = item.metadata.filename,
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SealChip(Formatters.formatBytes(item.metadata.sizeBytes), tint = SealColors.Cyan)
+                            SealChip(Formatters.relativeExpiry(item.expiresAt), icon = Icons.Rounded.Schedule, tint = SealColors.TextSecondary)
                         }
-                    },
-                    color = SealColors.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                item.metadata.note?.let { n ->
-                    Text(
-                        text = n,
-                        color = SealColors.Cyan,
-                        style = MaterialTheme.typography.bodyMedium,
+                    }
+                }
+                if (item.remainingDownloads > 0) {
+                    SealStatusBanner(
+                        Icons.Rounded.Download,
+                        "${item.remainingDownloads} download(s) remaining before deletion.",
+                        SealColors.WarningAmber,
                     )
+                }
+                item.metadata.note?.let { note ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .background(SealColors.Cyan.copy(alpha = 0.10f))
+                            .border(1.dp, SealColors.Cyan.copy(alpha = 0.24f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(note, color = SealColors.Cyan, fontSize = 13.sp)
+                    }
                 }
                 GlowPrimaryButton(
-                    text = "Decrypt & Save to Downloads",
-                    icon = Icons.Filled.Download,
+                    text = "Decrypt & save to Downloads",
+                    icon = Icons.Rounded.Download,
+                    brush = SealColors.SuccessButtonBrush,
                     loading = busy,
                     onClick = {
                         onRequestNotifications()
@@ -206,30 +313,33 @@ fun OpenScreen(
             }
         }
 
+        // Revoke / Delete Link Card
         deleteState?.let { del ->
-            SealCard(borderColor = SealColors.ErrorRed.copy(alpha = 0.40f)) {
-                SealSectionLabel("Revoke / Delete Link", Icons.Filled.DeleteForever, tint = SealColors.ErrorRed)
+            SealCard(tint = SealColors.ErrorRed, borderColor = SealColors.ErrorRed.copy(alpha = 0.42f)) {
+                SealSectionLabel("Revoke / delete link", Icons.Rounded.DeleteForever, tint = SealColors.ErrorRed)
                 when {
-                    del.isLoading -> CircularProgressIndicator()
-                    del.deleted -> Text(
+                    del.isLoading -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SealColors.ErrorRed)
+                    }
+                    del.deleted -> SealStatusBanner(
+                        Icons.Rounded.CheckCircle,
                         "File permanently deleted and storage cleaned.",
-                        color = SealColors.Success,
-                        fontWeight = FontWeight.SemiBold,
+                        SealColors.Success,
                     )
-                    del.error != null -> Text(del.error, color = SealColors.ErrorRed)
+                    del.error != null -> SealStatusBanner(Icons.Rounded.DeleteForever, del.error, SealColors.ErrorRed)
                     del.status != null -> {
                         val s = del.status
-                        Text("Status: ${s.status}", color = SealColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Status: ${s.status}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Text(
-                            "Storage cleaned: ${if (s.storageCleaned) "Yes" else "No"} · Expires: ${s.expiresAt.take(16).replace('T', ' ')}",
+                            "Storage cleaned: ${if (s.storageCleaned) "Yes" else "No"} · ${Formatters.relativeExpiry(s.expiresAt)}",
                             color = SealColors.TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 12.5.sp,
                         )
                         if (s.status == "active" || s.status == "available") {
                             GlowPrimaryButton(
-                                text = "Revoke & Delete File",
-                                icon = Icons.Filled.DeleteForever,
-                                containerColor = SealColors.ErrorRed,
+                                text = "Revoke & delete file",
+                                icon = Icons.Rounded.DeleteForever,
+                                solidTint = SealColors.ErrorRed,
                                 onClick = { confirmRevoke = true },
                             )
                         }
@@ -238,7 +348,20 @@ fun OpenScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(Icons.Rounded.Shield, contentDescription = null, tint = SealColors.TextTertiary, modifier = Modifier.size(14.dp))
+            Text(
+                text = "Links open natively. Handoff codes are one-time and expire in 10 minutes.",
+                color = SealColors.TextTertiary,
+                fontSize = 12.sp,
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
     }
 
     if (showScanner) {
@@ -255,7 +378,7 @@ fun OpenScreen(
         AlertDialog(
             onDismissRequest = { confirmRevoke = false },
             containerColor = SealColors.BgRaised,
-            title = { Text("Delete this encrypted file?", color = SealColors.TextPrimary) },
+            title = { Text("Delete this encrypted file?", color = Color.White) },
             text = {
                 Text("This permanently revokes the share link and deletes the encrypted blobs.", color = SealColors.TextSecondary)
             },
@@ -263,10 +386,10 @@ fun OpenScreen(
                 TextButton(onClick = {
                     confirmRevoke = false
                     viewModel.revokeDeleteLink()
-                }) { Text("Delete", color = SealColors.ErrorRed) }
+                }) { Text("Delete", color = SealColors.ErrorRed, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRevoke = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmRevoke = false }) { Text("Cancel", color = SealColors.TextSecondary) }
             },
         )
     }

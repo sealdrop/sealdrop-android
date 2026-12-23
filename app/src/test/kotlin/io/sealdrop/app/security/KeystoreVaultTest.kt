@@ -27,7 +27,7 @@ private class InMemoryAesCipher : VaultCipher {
 
 class KeystoreVaultTest {
     @Test
-    fun persistsDropsSettingsAndWipesCleanly() {
+    fun persistsDropsRecentSendsSettingsAndWipesCleanly() {
         val dir = Files.createTempDirectory("sealdrop-vault-test").toFile()
         try {
             val file = File(dir, "vault.bin")
@@ -36,7 +36,9 @@ class KeystoreVaultTest {
 
             assertEquals("https://sealdrop.io", vault.state.value.serverUrl)
             assertTrue(vault.state.value.flagSecure)
+            assertTrue(vault.state.value.rememberRecentSends)
             assertTrue(vault.state.value.drops.isEmpty())
+            assertTrue(vault.state.value.recentSends.isEmpty())
 
             val entry = VaultDropEntry(
                 dropId = "0123456789abcdef",
@@ -49,17 +51,40 @@ class KeystoreVaultTest {
                 expiryPreset = "one-file",
                 createdAtEpochMs = 1_700_000_000_000L,
             )
+            val sendRecord = VaultSendRecord(
+                fileId = "abcdef0123456789",
+                filename = "report.pdf",
+                sizeBytes = 2048L,
+                expiresAt = "2030-01-01T00:00:00.000Z",
+                shareUrl = "https://sealdrop.io/s/abcdef0123456789#key=abc",
+                deleteUrl = null,
+                isProtected = true,
+                hasNote = true,
+                createdAtEpochMs = 1_700_000_000_000L,
+            )
             vault.addDrop(entry)
+            vault.renameDrop(entry.dropId, "Client docs")
+            vault.addSend(sendRecord)
             vault.updatePlusToken("  sdp_v1_test  ")
             vault.updateServerUrl("https://drop.example.com/")
             vault.updateFlagSecure(false)
 
             val reloaded = KeystoreVault(file, cipher)
             assertEquals(1, reloaded.state.value.drops.size)
-            assertEquals("Invoices", reloaded.state.value.drops.first().label)
+            assertEquals("Client docs", reloaded.state.value.drops.first().label)
+            assertEquals(1, reloaded.state.value.recentSends.size)
+            assertEquals("report.pdf", reloaded.state.value.recentSends.first().filename)
             assertEquals("sdp_v1_test", reloaded.state.value.plusToken)
             assertEquals("https://drop.example.com", reloaded.state.value.serverUrl)
             assertFalse(reloaded.state.value.flagSecure)
+
+            reloaded.removeSend(sendRecord.fileId)
+            assertTrue(reloaded.state.value.recentSends.isEmpty())
+
+            reloaded.addSend(sendRecord)
+            reloaded.updateRememberRecentSends(false)
+            assertFalse(reloaded.state.value.rememberRecentSends)
+            assertTrue(reloaded.state.value.recentSends.isEmpty())
 
             reloaded.removeDrop(entry.dropId)
             assertTrue(reloaded.state.value.drops.isEmpty())
@@ -69,6 +94,7 @@ class KeystoreVaultTest {
             assertNull(reloaded.state.value.plusToken)
             assertEquals("https://sealdrop.io", reloaded.state.value.serverUrl)
             assertTrue(reloaded.state.value.flagSecure)
+            assertTrue(reloaded.state.value.rememberRecentSends)
         } finally {
             dir.deleteRecursively()
         }
@@ -82,6 +108,7 @@ class KeystoreVaultTest {
             file.writeBytes(ByteArray(40) { 0x42 })
             val vault = KeystoreVault(file, InMemoryAesCipher())
             assertTrue(vault.state.value.drops.isEmpty())
+            assertTrue(vault.state.value.recentSends.isEmpty())
             assertEquals("https://sealdrop.io", vault.state.value.serverUrl)
         } finally {
             dir.deleteRecursively()
