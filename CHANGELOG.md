@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 (2026-12-24)
+
+- Include 5 Fastlane `1080x2400` phone screenshots (`en-US/images/phoneScreenshots/1.png`–`5.png`) in the tagged release for F-Droid.
+
 ## 0.2.2 (2026-12-24)
 
 - Disable Android Gradle Plugin `dependenciesInfo` (`includeInApk = false`, `includeInBundle = false`) to strip the proprietary Google Play `DEPENDENCY_INFO_BLOCK` for F-Droid and reproducible builds.

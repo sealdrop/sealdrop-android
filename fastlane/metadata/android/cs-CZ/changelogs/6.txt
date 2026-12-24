@@ -1,0 +1,1 @@
+- Přidáno 5 Fastlane snímků obrazovky telefonu (Odeslat, Odeslaný soubor, Přijmout X-Wing, Otevřít náhled, Nastavení) pro F-Droid.

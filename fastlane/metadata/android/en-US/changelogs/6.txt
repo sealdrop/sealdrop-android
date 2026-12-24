@@ -1,0 +1,1 @@
+- Add 5 Fastlane phone screenshots (Send, Encrypted share result, Receive X-Wing drops, Open preview, Settings) for F-Droid.
