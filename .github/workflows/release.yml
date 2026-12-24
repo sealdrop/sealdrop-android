@@ -59,6 +59,9 @@ jobs:
           fi
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
 
+      - name: Verify release APK API levels and signing block
+        run: python3 scripts/check-api-levels.py dist/sealdrop-android-*.apk
+
       - name: Remove temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"

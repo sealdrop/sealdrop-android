@@ -1,0 +1,15 @@
+SealDrop is a privacy-first Android client for zero-knowledge, end-to-end encrypted temporary file sharing and secret notes — no account required.
+
+All encryption and decryption happen locally on your device before anything leaves it. Servers only ever store ciphertext and opaque metadata.
+
+Key features:
+- Send files and secret notes directly from the file picker or Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)
+- Streaming AES-256-GCM (stream-v1, 10 MiB chunks) upload inside a Foreground Service with live progress and cancellation
+- Optional size padding (standard, enhanced, or maximum), passphrase or access code protection, expiry options, revoke/delete links, QR codes, and 10-minute device handoff codes
+- Post-quantum X-Wing (ML-KEM-768 + X25519) Receive Drops with hardware-backed Android Keystore Vault, Owner Inbox decryption (xwing-v1 and legacy p256-v1), and uploads into external /r/ drop links
+- Built-in offline QR code scanner (CameraX + ZXing) and chained SHA-256 integrity verification before saving files to Downloads
+- Optional FLAG_SECURE screenshot blocking, one-tap vault wipe, and English, Czech, and Macedonian localization
+
+Built with 100% free and open-source dependencies — no Google Play Services, no Firebase, no analytics, and no trackers.
+
+Network note: SealDrop defaults to the hosted sealdrop.io service (which uses Cloudflare Turnstile anti-abuse verification on uploads). You can configure a custom self-hosted server URL in Settings.

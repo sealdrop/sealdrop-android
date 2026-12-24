@@ -4,11 +4,13 @@
 import glob
 import os
 import re
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 MIN_SDK = 26
+DEPENDENCY_INFO_BLOCK_ID = 0x504B4453
 
 ALLOWLIST = {
     (
@@ -130,6 +132,35 @@ def check_apk(apk_path: str, dexdump: str, lookup) -> list[tuple[float, str, str
     return sorted(violations)
 
 
+def check_no_dependency_info(apk_path: str) -> bool:
+    with open(apk_path, "rb") as f:
+        data = f.read()
+    eocd = data.rfind(b"PK\x05\x06")
+    if eocd == -1 or eocd + 20 > len(data):
+        print(f"FAIL {apk_path}: invalid ZIP (missing EOCD)")
+        return False
+    cd_offset = struct.unpack_from("<I", data, eocd + 16)[0]
+    if cd_offset >= 24 and data[cd_offset - 16 : cd_offset] == b"APK Sig Block 42":
+        block_size = struct.unpack_from("<Q", data, cd_offset - 24)[0]
+        if block_size > cd_offset or block_size < 24:
+            print(f"FAIL {apk_path}: malformed APK Signing Block size ({block_size})")
+            return False
+        pos = cd_offset - block_size
+        end = cd_offset - 24
+        while pos + 12 <= end:
+            pair_len = struct.unpack_from("<Q", data, pos)[0]
+            if pair_len < 4 or pos + 8 + pair_len > end:
+                print(f"FAIL {apk_path}: malformed APK Signing Block entry at {pos}")
+                return False
+            pair_id = struct.unpack_from("<I", data, pos + 8)[0]
+            if pair_id == DEPENDENCY_INFO_BLOCK_ID:
+                print(f"FAIL {apk_path}: Google Play DEPENDENCY_INFO_BLOCK (0x504b4453) present in APK Signing Block")
+                return False
+            pos += 8 + pair_len
+    print(f"PASS {apk_path}: no DEPENDENCY_INFO_BLOCK in APK Signing Block")
+    return True
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("Usage: check-api-levels.py <apk> [<apk> ...]", file=sys.stderr)
@@ -143,6 +174,8 @@ def main() -> int:
         if not os.path.exists(apk):
             print(f"ERROR: APK not found: {apk}", file=sys.stderr)
             return 2
+        if not check_no_dependency_info(apk):
+            failed = True
         violations = check_apk(apk, dexdump, lookup)
         if violations:
             failed = True

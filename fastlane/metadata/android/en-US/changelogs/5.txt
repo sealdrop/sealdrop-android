@@ -1,0 +1,3 @@
+- Strip Google Play dependency metadata block (dependenciesInfo) for F-Droid and reproducible builds.
+- Add Fastlane store metadata (EN/CS/MK), icon, and feature graphic.
+- Verify absence of DEPENDENCY_INFO_BLOCK in CI and release workflows.

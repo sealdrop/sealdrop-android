@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-24)
+
+- Disable Android Gradle Plugin `dependenciesInfo` (`includeInApk = false`, `includeInBundle = false`) to strip the proprietary Google Play `DEPENDENCY_INFO_BLOCK` for F-Droid and reproducible builds.
+- Add Fastlane metadata (`en-US`, `cs-CZ`, `mk-MK`), `512x512` app icon, `1024x500` feature graphic, and release changelog for F-Droid.
+- Enforce absence of `DEPENDENCY_INFO_BLOCK` in `scripts/check-api-levels.py` across both CI and Release workflows.
+
 ## 0.2.1 (2026-12-24)
 
 - Add silent in-app hidden `WebView` Cloudflare Turnstile verification for `sealdrop.io` Send and Receive Drop authorizations (mirrors iOS/macOS; no external browser switch).

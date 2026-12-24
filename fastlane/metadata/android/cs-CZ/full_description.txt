@@ -1,0 +1,15 @@
+SealDrop je Android klient zaměřený na soukromí pro zero-knowledge, end-to-end šifrované dočasné sdílení souborů a tajných poznámek bez nutnosti zakládat účet.
+
+Veškeré šifrování a dešifrování probíhá lokálně na vašem zařízení. Server ukládá pouze šifrovaná data.
+
+Hlavní funkce:
+- Odesílání souborů a tajných poznámek přes výběr souborů nebo systémové sdílení Androidu
+- Proudové šifrování AES-256-GCM (stream-v1, 10 MiB bloky) na pozadí s ukazatelem průběhu a možností zrušení
+- Volitelné zarovnání velikosti (standard, enhanced, maximum), ochrana heslem nebo přístupovým kódem, doba expirace, odkaz pro odvolání/smazání, QR kódy a 10minutové přenosové kódy
+- Postkvantové přijímací schránky X-Wing (ML-KEM-768 + X25519) s hardwarovým úložištěm Android Keystore, doručenou schránkou (xwing-v1 i starší p256-v1) a nahráváním do externích /r/ odkazů
+- Vestavěný offline skener QR kódů (CameraX + ZXing) a ověření řetězového SHA-256 před uložením do Stažených souborů
+- Volitelná ochrana proti snímkům obrazovky (FLAG_SECURE), rychlé smazání trezoru a lokalizace EN/CS/MK
+
+Postaveno ze 100 % svobodných a open-source závislostí — bez Google Play Services, bez Firebase, bez analytiky a bez sledování.
+
+Poznámka k síti: SealDrop ve výchozím nastavení používá službu sealdrop.io (s ochranou Cloudflare Turnstile při nahrávání). V Nastavení lze zadat vlastní server.

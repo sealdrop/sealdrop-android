@@ -15,8 +15,14 @@ android {
         applicationId = "io.sealdrop.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.2.2"
+    }
+
+    dependenciesInfo {
+        // Required for F-Droid & reproducible builds: omits Google Play's encrypted 0x504b4453 signing block.
+        includeInApk = false
+        includeInBundle = false
     }
 
     val keystorePath = System.getenv("SEALDROP_KEYSTORE_PATH")

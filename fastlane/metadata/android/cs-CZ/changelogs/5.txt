@@ -1,0 +1,3 @@
+- Odebrán blok metadat závislostí Google Play (dependenciesInfo) kvůli F-Droidu a reprodukovatelným sestavením.
+- Přidána Fastlane metadata (EN/CS/MK), ikona a propagační grafika.
+- Přidána kontrola nepřítomnosti DEPENDENCY_INFO_BLOCK v CI a release workflow.
