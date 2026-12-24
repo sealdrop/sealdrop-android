@@ -1,0 +1,213 @@
+name: Publish F-Droid Repo
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fdroid-repo-pages
+  cancel-in-progress: false
+
+jobs:
+  publish-fdroid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fdroidserver and Android build-tools
+        run: |
+          pip install --no-cache-dir fdroidserver
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" || true
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+
+      - name: Download latest verified signed APKs from GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fdroid-apks" "$RUNNER_TEMP/fdroid-verified"
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 --json tagName,isDraft,isPrerelease \
+            --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName')
+          kept=0
+          for tag in $tags; do
+            if [ "$kept" -ge 3 ]; then
+              break
+            fi
+            tmp_tag="$RUNNER_TEMP/fdroid-apks/$tag"
+            mkdir -p "$tmp_tag"
+            if ! gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "sealdrop-android-${tag}.apk" -D "$tmp_tag" 2>/dev/null; then
+              echo "Skipping $tag (no signed sealdrop-android-${tag}.apk asset)"
+              continue
+            fi
+            apk="$tmp_tag/sealdrop-android-${tag}.apk"
+            if python3 scripts/check-api-levels.py "$apk"; then
+              cp "$apk" "$RUNNER_TEMP/fdroid-verified/"
+              kept=$((kept + 1))
+              echo "Included $tag ($kept/3)"
+            else
+              echo "Skipping $tag (failed API-26 or DEPENDENCY_INFO_BLOCK check)"
+            fi
+          done
+          if [ "$kept" -lt 1 ]; then
+            echo "ERROR: No passing signed APKs found for F-Droid repo" >&2
+            exit 1
+          fi
+          ls -lh "$RUNNER_TEMP/fdroid-verified/"
+
+      - name: Decode F-Droid repo signing keystore
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$FDROID_KEYSTORE_BASE64" ]; then
+            echo "ERROR: FDROID_KEYSTORE_BASE64 secret is missing" >&2
+            exit 1
+          fi
+          umask 077
+          echo "$FDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/fdroid-repo.keystore"
+          chmod 600 "$RUNNER_TEMP/fdroid-repo.keystore"
+
+      - name: Build and sign F-Droid repository index
+        env:
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+        run: |
+          BUILD_DIR="$RUNNER_TEMP/fdroid-build"
+          rm -rf "$BUILD_DIR"
+          mkdir -p "$BUILD_DIR/repo" "$BUILD_DIR/metadata/io.sealdrop.app"
+          cp fastlane/metadata/android/en-US/images/icon.png "$BUILD_DIR/icon.png"
+          cp -r fastlane/metadata/android/* "$BUILD_DIR/metadata/io.sealdrop.app/"
+          cp "$RUNNER_TEMP/fdroid-verified/"*.apk "$BUILD_DIR/repo/"
+
+          cat > "$BUILD_DIR/metadata/io.sealdrop.app.yml" <<'YAML'
+          AntiFeatures:
+            NonFreeNet:
+              en-US: Defaults to the hosted sealdrop.io service (including Cloudflare Turnstile
+                anti-abuse verification for uploads), though a custom server URL can be configured
+                in Settings.
+          Categories:
+            - File Encryption & Vault
+            - File Transfer
+          License: MIT
+          AuthorName: Voislav Vasiljevski
+          AuthorEmail: support@sealdrop.io
+          AuthorWebSite: https://sealdrop.io
+          WebSite: https://sealdrop.io/apps
+          SourceCode: https://github.com/sealdrop/sealdrop-android
+          IssueTracker: https://github.com/sealdrop/sealdrop-android/issues
+          Changelog: https://github.com/sealdrop/sealdrop-android/blob/HEAD/CHANGELOG.md
+          AutoName: SealDrop
+          YAML
+
+          python3 - "$BUILD_DIR" "$RUNNER_TEMP/fdroid-repo.keystore" <<'PY'
+          import json, os, pathlib, sys
+          build_dir, ks_path = pathlib.Path(sys.argv[1]), sys.argv[2]
+          cfg_path = build_dir / "config.yml"
+          lines = [
+              f"repo_url: {json.dumps('https://sealdrop.github.io/sealdrop-android/fdroid/repo')}",
+              f"repo_name: {json.dumps('SealDrop Official F-Droid Repo')}",
+              f"repo_description: {json.dumps('Official signed Android releases of SealDrop — zero-knowledge encrypted file sharing and post-quantum X-Wing receive drops.')}",
+              f"repo_icon: {json.dumps('icon.png')}",
+              "repo_maxage: 0",
+              "archive_older: 0",
+              "make_current_version_link: false",
+              f"sdk_path: {json.dumps(os.environ['ANDROID_HOME'])}",
+              f"keystore: {json.dumps(ks_path)}",
+              f"repo_keyalias: {json.dumps(os.environ['FDROID_KEY_ALIAS'])}",
+              f"keystorepass: {json.dumps(os.environ['FDROID_KEYSTORE_PASSWORD'])}",
+              f"keypass: {json.dumps(os.environ['FDROID_KEY_PASSWORD'])}",
+              "",
+          ]
+          cfg_path.write_text("\n".join(lines), encoding="utf-8")
+          os.chmod(cfg_path, 0o600)
+          PY
+
+          (cd "$BUILD_DIR" && fdroid update --pretty)
+
+      - name: Verify signed index jars and metadata
+        env:
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+        run: |
+          BUILD_DIR="$RUNNER_TEMP/fdroid-build"
+          test -f "$BUILD_DIR/repo/entry.jar"
+          test -f "$BUILD_DIR/repo/index-v1.jar"
+          test -f "$BUILD_DIR/repo/index-v2.json"
+          jarsigner -verify "$BUILD_DIR/repo/entry.jar" > /dev/null
+          jarsigner -verify "$BUILD_DIR/repo/index-v1.jar" > /dev/null
+          python3 - "$BUILD_DIR/repo/index-v2.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          pkg = data["packages"]["io.sealdrop.app"]
+          versions = sorted(
+              (v["manifest"]["versionCode"], v["manifest"]["versionName"])
+              for v in pkg["versions"].values()
+          )
+          meta = pkg["metadata"]
+          shots = meta.get("screenshots", {}).get("phone", {}).get("en-US", [])
+          print("Verified versions:", versions)
+          print("Verified locales:", sorted(meta.get("summary", {}).keys()))
+          print("Verified phoneScreenshots count:", len(shots))
+          assert versions, "No versions in index-v2.json"
+          assert len(shots) >= 1, "No phoneScreenshots in index-v2.json"
+          PY
+          FP_HEX=$(keytool -list -v -keystore "$RUNNER_TEMP/fdroid-repo.keystore" \
+            -storepass:env FDROID_KEYSTORE_PASSWORD -alias "$FDROID_KEY_ALIAS" \
+            | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]:' | tr 'a-f' 'A-F')
+          echo "FDROID_FP_HEX=$FP_HEX" >> "$GITHUB_ENV"
+
+      - name: Assemble clean gh-pages output and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OUT="$RUNNER_TEMP/gh-pages-out"
+          rm -rf "$OUT"
+          mkdir -p "$OUT/fdroid"
+          cp -r "$RUNNER_TEMP/fdroid-build/repo" "$OUT/fdroid/repo"
+          touch "$OUT/.nojekyll"
+          cat > "$OUT/index.html" <<HTML
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <meta http-equiv="refresh" content="0; url=https://sealdrop.io/apps#android-install">
+              <title>SealDrop F-Droid Repository</title>
+            </head>
+            <body>
+              <p>SealDrop Official F-Droid Repo — redirecting to <a href="https://sealdrop.io/apps#android-install">sealdrop.io/apps#android-install</a>.</p>
+              <p>Repo URL: <code>https://sealdrop.github.io/sealdrop-android/fdroid/repo</code></p>
+              <p>SHA-256 fingerprint: <code>${FDROID_FP_HEX}</code></p>
+            </body>
+          </html>
+          HTML
+          cp "$OUT/index.html" "$OUT/fdroid/index.html"
+
+          # Ensure no config or keystore ever entered the published tree
+          test ! -e "$OUT/config.yml"
+          test ! -e "$OUT/fdroid/config.yml"
+          test -z "$(find "$OUT" -name '*.keystore' -o -name '*.jks' -o -name '*.pass')"
+
+          cd "$OUT"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(fdroid): publish signed repository index"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:gh-pages
+
+      - name: Cleanup temporary keystore and build files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/fdroid-repo.keystore" "$RUNNER_TEMP/fdroid-build" "$RUNNER_TEMP/fdroid-apks" "$RUNNER_TEMP/gh-pages-out"
