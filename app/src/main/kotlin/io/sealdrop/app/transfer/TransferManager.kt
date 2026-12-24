@@ -9,7 +9,11 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import io.sealdrop.app.auth.BrowserAuthHelper
+import io.sealdrop.app.auth.TurnstileManager
+import io.sealdrop.app.auth.TurnstileUnavailableException
 import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.core.api.BrowserAuthGrant
+import io.sealdrop.core.api.CliConfigResponse
 import io.sealdrop.core.api.CreateOpenLinkRequest
 import io.sealdrop.core.api.OwnerFileEntry
 import io.sealdrop.core.api.ReceiveFileInitRequest
@@ -139,7 +143,15 @@ data class PreparedSendFile(
     val singleUri: Uri? = null,
 )
 
-class TransferManager(private val appContext: Context) {
+private data class ResolvedUploadAuth(
+    val turnstileToken: String? = null,
+    val grant: BrowserAuthGrant? = null,
+)
+
+class TransferManager(
+    private val appContext: Context,
+    private val turnstileManager: TurnstileManager,
+) {
     private val transferScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val transferMutex = Mutex()
 
@@ -153,8 +165,48 @@ class TransferManager(private val appContext: Context) {
     private var activeClient: SealDropClient? = null
 
     fun cancelCurrentTransfer() {
+        turnstileManager.cancel()
         activeClient?.cancelAll()
         currentJob?.cancel()
+    }
+
+    private suspend fun resolveUploadAuthorization(
+        client: SealDropClient,
+        origin: String,
+        sizeBytes: Long,
+        expiryPreset: String,
+        plusToken: String?,
+        config: CliConfigResponse,
+        onBrowserWaiting: () -> Unit,
+    ): ResolvedUploadAuth {
+        if (!config.uploadAuthorizationRequired) return ResolvedUploadAuth()
+        if (origin.trimEnd('/').equals(SealDropClient.DEFAULT_BASE_URL, ignoreCase = true)) {
+            return try {
+                val token = turnstileManager.obtainToken(origin = origin)
+                ResolvedUploadAuth(turnstileToken = token)
+            } catch (_: TurnstileUnavailableException) {
+                val grant = BrowserAuthHelper.authorizeInBrowser(
+                    client = client,
+                    context = appContext,
+                    sizeBytes = sizeBytes,
+                    expiryPreset = expiryPreset,
+                    plusToken = plusToken,
+                    prefetchedConfig = config,
+                    onWaiting = { onBrowserWaiting() },
+                )
+                ResolvedUploadAuth(grant = grant)
+            }
+        }
+        val grant = BrowserAuthHelper.authorizeInBrowser(
+            client = client,
+            context = appContext,
+            sizeBytes = sizeBytes,
+            expiryPreset = expiryPreset,
+            plusToken = plusToken,
+            prefetchedConfig = config,
+            onWaiting = { onBrowserWaiting() },
+        )
+        return ResolvedUploadAuth(grant = grant)
     }
 
     private suspend fun <T> runTracked(
@@ -466,21 +518,21 @@ class TransferManager(private val appContext: Context) {
 
             updateProgress(
                 title = prepared.displayName,
-                stage = "Verify in browser…",
+                stage = "Verifying connection…",
                 fraction = null,
                 stageIndex = 1,
                 detailText = "Human check",
                 startedAtMs = startedAtMs,
                 bytesTotal = prepared.sizeBytes,
             )
-            val authGrant = BrowserAuthHelper.authorizeInBrowser(
+            val uploadAuth = resolveUploadAuthorization(
                 client = client,
-                context = appContext,
+                origin = origin,
                 sizeBytes = prepared.sizeBytes,
                 expiryPreset = expiryPreset,
                 plusToken = plusToken,
-                prefetchedConfig = config,
-                onWaiting = {
+                config = config,
+                onBrowserWaiting = {
                     updateProgress(
                         title = prepared.displayName,
                         stage = "Waiting for browser verification…",
@@ -549,8 +601,9 @@ class TransferManager(private val appContext: Context) {
                         fileIv = Base64Url.encode(fileIv),
                         chunkCount = plan.chunkCount,
                         wantDeleteLink = wantDeleteLink,
+                        turnstileToken = uploadAuth.turnstileToken,
                     ),
-                    authGrant = authGrant,
+                    authGrant = uploadAuth.grant,
                     plusToken = plusToken,
                 )
             }
@@ -665,21 +718,23 @@ class TransferManager(private val appContext: Context) {
         plusToken: String?,
     ): VaultDropEntry = runTracked(client, "Creating Receive Drop", "Generating X-Wing keys…") { startedAtMs ->
         val keyPair = withContext(Dispatchers.Default) { XWingCrypto.generateOwnerKeyPair() }
+        val config = withContext(Dispatchers.IO) { client.getCliConfig(plusToken) }
         updateProgress(
             title = "Creating Receive Drop",
-            stage = "Verify in browser…",
+            stage = "Verifying connection…",
             fraction = null,
             stageIndex = 1,
             detailText = "Human check",
             startedAtMs = startedAtMs,
         )
-        val grant = BrowserAuthHelper.authorizeInBrowser(
+        val uploadAuth = resolveUploadAuthorization(
             client = client,
-            context = appContext,
+            origin = origin,
             sizeBytes = 1L,
             expiryPreset = "receive",
             plusToken = plusToken,
-            onWaiting = {
+            config = config,
+            onBrowserWaiting = {
                 updateProgress(
                     title = "Creating Receive Drop",
                     stage = "Waiting for browser verification…",
@@ -704,8 +759,9 @@ class TransferManager(private val appContext: Context) {
                     publicKey = keyPair.publicKey,
                     keyExchange = XWingCrypto.IDENTIFIER,
                     expiryPreset = expiryPreset,
+                    turnstileToken = uploadAuth.turnstileToken,
                 ),
-                authGrant = grant,
+                authGrant = uploadAuth.grant,
                 plusToken = plusToken,
             )
         }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-12-24)
+
+- Add silent in-app hidden `WebView` Cloudflare Turnstile verification for `sealdrop.io` Send and Receive Drop authorizations (mirrors iOS/macOS; no external browser switch).
+- Automatically reveal a dark Liquid Aurora interactive verification card only when Cloudflare requests user interaction, while keeping external browser auth as fallback for custom servers or devices without WebView.
+- Keep `@JavascriptInterface` bridge methods intact under R8.
+
 ## 0.2.0 (2026-12-23)
 
 - **API-26 guardrails:** Compile `:core` with `-Xjdk-release=8` and verify compiled debug + release APKs against Android `api-versions.xml` (`scripts/check-api-levels.py`) in CI.

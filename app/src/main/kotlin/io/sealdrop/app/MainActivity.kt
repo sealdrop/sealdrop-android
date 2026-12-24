@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import io.sealdrop.app.auth.TurnstileOverlayHost
 import io.sealdrop.app.theme.AuroraBackground
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealDropTheme
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
             val selectedTab by viewModel.selectedTab.collectAsState()
             val showSettings by viewModel.showSettings.collectAsState()
             val activeTransfer by viewModel.activeTransfer.collectAsState()
+            val turnstileRequest by viewModel.turnstileRequest.collectAsState()
             val showResultSheet by viewModel.showSendResultSheet.collectAsState()
             val sendOutcome by viewModel.sendOutcome.collectAsState()
             val message by viewModel.message.collectAsState()
@@ -155,10 +157,19 @@ class MainActivity : ComponentActivity() {
                         SettingsModalSheet(viewModel = viewModel)
                     }
 
-                    activeTransfer?.let { progress ->
-                        TransferProgressModalSheet(
-                            progress = progress,
-                            onCancel = viewModel::cancelTransfer,
+                    if (activeTransfer != null && turnstileRequest?.isInteractive != true) {
+                        activeTransfer?.let { progress ->
+                            TransferProgressModalSheet(
+                                progress = progress,
+                                onCancel = viewModel::cancelTransfer,
+                            )
+                        }
+                    }
+
+                    turnstileRequest?.let { req ->
+                        TurnstileOverlayHost(
+                            request = req,
+                            manager = viewModel.turnstileManager,
                         )
                     }
 

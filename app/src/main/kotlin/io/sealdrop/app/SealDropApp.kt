@@ -3,6 +3,7 @@ package io.sealdrop.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import io.sealdrop.app.auth.TurnstileManager
 import io.sealdrop.app.security.KeystoreVault
 import io.sealdrop.app.transfer.TransferManager
 import io.sealdrop.core.api.SealDropClient
@@ -16,12 +17,16 @@ class SealDropApp : Application() {
     lateinit var transferManager: TransferManager
         private set
 
+    lateinit var turnstileManager: TurnstileManager
+        private set
+
     val httpClient: OkHttpClient by lazy { SealDropClient.defaultHttpClient() }
 
     override fun onCreate() {
         super.onCreate()
         vault = KeystoreVault.create(this)
-        transferManager = TransferManager(this)
+        turnstileManager = TurnstileManager()
+        transferManager = TransferManager(this, turnstileManager)
         createNotificationChannel()
         val cleanupExec = Executors.newSingleThreadExecutor()
         cleanupExec.execute {

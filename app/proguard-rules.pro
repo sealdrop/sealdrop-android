@@ -18,3 +18,9 @@
 -dontwarn javax.naming.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
+
+# Keep WebView @JavascriptInterface callbacks (in-app Turnstile bridge)
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.sealdrop.app.auth.TurnstileManager
+import io.sealdrop.app.auth.TurnstileRequest
 import io.sealdrop.app.security.ServerUrlValidator
 import io.sealdrop.app.security.VaultDropEntry
 import io.sealdrop.app.security.VaultSendRecord
@@ -118,6 +120,8 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     val vaultState: StateFlow<VaultState> = vault.state
     val vaultLoadFailed: StateFlow<Boolean> = vault.loadFailed
     val activeTransfer: StateFlow<TransferProgress?> = transfers.activeTransfer
+    val turnstileRequest: StateFlow<TurnstileRequest?> = app.turnstileManager.activeRequest
+    val turnstileManager: TurnstileManager get() = app.turnstileManager
 
     private val _selectedTab = MutableStateFlow(SealTab.SEND)
     val selectedTab: StateFlow<SealTab> = _selectedTab.asStateFlow()
