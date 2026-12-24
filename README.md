@@ -8,8 +8,8 @@ Native Android app for [SealDrop](https://sealdrop.io) — built with Kotlin, Je
   - Release signing SHA-256: `DF:A5:29:F5:0C:4D:8C:EC:88:23:72:3D:2C:0C:66:62:F2:DB:52:00:FB:18:DC:92:B9:A3:D0:DE:12:37:75:82`
 - **Obtainium (1-tap auto-updates):** [Add SealDrop in Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.sealdrop.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fsealdrop%2Fsealdrop-android%22%2C%22author%22%3A%22sealdrop%22%2C%22name%22%3A%22SealDrop%22%7D)
 - **Official Self-Hosted F-Droid Repo (F-Droid / Droid-ify / Neo Store):**
-  - 1-tap add link: `fdroidrepos://sealdrop.github.io/sealdrop-android/fdroid/repo?fingerprint=D43991484236EACFC9DD4D836073CCDA6E1BF978360B55540B2D54FBB2F013B1`
-  - Repo URL: `https://sealdrop.github.io/sealdrop-android/fdroid/repo`
+  - 1-tap add link: `fdroidrepos://raw.githubusercontent.com/sealdrop/sealdrop-android/gh-pages/fdroid/repo?fingerprint=D43991484236EACFC9DD4D836073CCDA6E1BF978360B55540B2D54FBB2F013B1`
+  - Repo URL: `https://raw.githubusercontent.com/sealdrop/sealdrop-android/gh-pages/fdroid/repo`
   - Repo SHA-256 fingerprint: `D43991484236EACFC9DD4D836073CCDA6E1BF978360B55540B2D54FBB2F013B1`
   - More install info & scannable QR code: [sealdrop.io/apps#android-install](https://sealdrop.io/apps#android-install)
 

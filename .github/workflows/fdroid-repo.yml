@@ -117,7 +117,7 @@ jobs:
           build_dir, ks_path = pathlib.Path(sys.argv[1]), sys.argv[2]
           cfg_path = build_dir / "config.yml"
           lines = [
-              f"repo_url: {json.dumps('https://sealdrop.github.io/sealdrop-android/fdroid/repo')}",
+              f"repo_url: {json.dumps('https://raw.githubusercontent.com/sealdrop/sealdrop-android/gh-pages/fdroid/repo')}",
               f"repo_name: {json.dumps('SealDrop Official F-Droid Repo')}",
               f"repo_description: {json.dumps('Official signed Android releases of SealDrop — zero-knowledge encrypted file sharing and post-quantum X-Wing receive drops.')}",
               f"repo_icon: {json.dumps('icon.png')}",
@@ -188,7 +188,7 @@ jobs:
             </head>
             <body>
               <p>SealDrop Official F-Droid Repo — redirecting to <a href="https://sealdrop.io/apps#android-install">sealdrop.io/apps#android-install</a>.</p>
-              <p>Repo URL: <code>https://sealdrop.github.io/sealdrop-android/fdroid/repo</code></p>
+              <p>Repo URL: <code>https://raw.githubusercontent.com/sealdrop/sealdrop-android/gh-pages/fdroid/repo</code></p>
               <p>SHA-256 fingerprint: <code>${FDROID_FP_HEX}</code></p>
             </body>
           </html>
