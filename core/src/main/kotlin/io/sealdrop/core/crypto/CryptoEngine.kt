@@ -19,6 +19,7 @@ data class FileMetadata(
     val padded: Boolean? = null,
     val paddedSizeBytes: Long? = null,
     val note: String? = null,
+    val senderName: String? = null,
     val sha256: String? = null,
 )
 

@@ -45,6 +45,36 @@ data class VaultSendRecord(
 )
 
 @Serializable
+data class VaultInboxEntry(
+    val inboxId: String,
+    val displayName: String,
+    val origin: String,
+    val publicKey: String,
+    val fingerprint: String,
+    val publicUrl: String,
+    val secretKeyFragment: String,
+    val ownerToken: String,
+    val ownerUrl: String,
+    val tier: String = "free",
+    val isPaused: Boolean = false,
+    val requiresPin: Boolean = false,
+    val pendingFileCount: Int = 0,
+    val createdAtEpochMs: Long,
+)
+
+@Serializable
+data class VaultPairedTarget(
+    val inboxId: String,
+    val displayName: String,
+    val origin: String,
+    val publicKey: String,
+    val fingerprint: String,
+    val publicUrl: String,
+    val requiresPin: Boolean = false,
+    val pairedAtEpochMs: Long,
+)
+
+@Serializable
 data class VaultState(
     val serverUrl: String = SealDropClient.DEFAULT_BASE_URL,
     val plusToken: String? = null,
@@ -53,6 +83,8 @@ data class VaultState(
     val rememberRecentSends: Boolean = true,
     val drops: List<VaultDropEntry> = emptyList(),
     val recentSends: List<VaultSendRecord> = emptyList(),
+    val personalInboxes: List<VaultInboxEntry> = emptyList(),
+    val pairedTargets: List<VaultPairedTarget> = emptyList(),
 )
 
 interface VaultCipher {
@@ -109,7 +141,7 @@ class AndroidKeyStoreCipher(
             if (ks.containsAlias(keyAlias)) {
                 ks.deleteEntry(keyAlias)
             }
-        }
+        }.getOrNull()
     }
 
     companion object {
@@ -261,6 +293,54 @@ class KeystoreVault(
 
     fun updateFlagSecure(enabled: Boolean) = synchronized(lock) {
         save(_state.value.copy(flagSecure = enabled))
+    }
+
+    fun addOrUpdateInbox(entry: VaultInboxEntry) = synchronized(lock) {
+        val current = _state.value
+        val updated = current.personalInboxes.filterNot { it.inboxId == entry.inboxId && it.origin == entry.origin }
+        save(current.copy(personalInboxes = listOf(entry) + updated))
+    }
+
+    fun updateInboxMeta(
+        inboxId: String,
+        displayName: String? = null,
+        isPaused: Boolean? = null,
+        requiresPin: Boolean? = null,
+        pendingFileCount: Int? = null,
+    ) = synchronized(lock) {
+        val current = _state.value
+        save(
+            current.copy(
+                personalInboxes = current.personalInboxes.map { inbox ->
+                    if (inbox.inboxId == inboxId) {
+                        inbox.copy(
+                            displayName = displayName ?: inbox.displayName,
+                            isPaused = isPaused ?: inbox.isPaused,
+                            requiresPin = requiresPin ?: inbox.requiresPin,
+                            pendingFileCount = pendingFileCount ?: inbox.pendingFileCount,
+                        )
+                    } else {
+                        inbox
+                    }
+                },
+            ),
+        )
+    }
+
+    fun removeInbox(inboxId: String) = synchronized(lock) {
+        val current = _state.value
+        save(current.copy(personalInboxes = current.personalInboxes.filterNot { it.inboxId == inboxId }))
+    }
+
+    fun addOrUpdatePairedTarget(target: VaultPairedTarget) = synchronized(lock) {
+        val current = _state.value
+        val updated = current.pairedTargets.filterNot { it.inboxId == target.inboxId && it.origin == target.origin }
+        save(current.copy(pairedTargets = listOf(target) + updated))
+    }
+
+    fun removePairedTarget(inboxId: String) = synchronized(lock) {
+        val current = _state.value
+        save(current.copy(pairedTargets = current.pairedTargets.filterNot { it.inboxId == inboxId }))
     }
 
     fun wipeAll() = synchronized(lock) {

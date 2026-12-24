@@ -1,0 +1,1 @@
+- Přidána osobní zapečetěná schránka, párování zařízení jedním klepnutím, DNS TXT /to/@domain a 100% FOSS pasivní upozornění.

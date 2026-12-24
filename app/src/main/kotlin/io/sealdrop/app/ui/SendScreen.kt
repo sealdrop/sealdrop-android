@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -43,7 +44,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -275,6 +275,36 @@ fun SendScreen(
                 }
 
                 // Recent Sent Section
+                if (vaultState.pairedTargets.isNotEmpty() || vaultState.personalInboxes.isNotEmpty()) {
+                    SealCard(tint = SealColors.Cyan) {
+                        SealSectionLabel(stringResource(R.string.inbox_send_to_device), Icons.Rounded.Key, tint = SealColors.Cyan)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            vaultState.pairedTargets.take(3).forEach { target ->
+                                SealChip(
+                                    text = target.displayName,
+                                    tint = SealColors.Cyan,
+                                    modifier = Modifier.clickable { viewModel.openPairedTarget(target) },
+                                )
+                            }
+                            vaultState.personalInboxes
+                                .filter { mine -> vaultState.pairedTargets.none { it.inboxId == mine.inboxId } }
+                                .take(2)
+                                .forEach { inbox ->
+                                    SealChip(
+                                        text = inbox.displayName,
+                                        tint = SealColors.Accent,
+                                        modifier = Modifier.clickable {
+                                            viewModel.openExternalInbox(inbox.origin, inbox.inboxId, inbox.fingerprint)
+                                        },
+                                    )
+                                }
+                        }
+                    }
+                }
+
                 if (vaultState.recentSends.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -337,7 +367,7 @@ fun SendScreen(
                                         SealChip("Protected", icon = Icons.Rounded.Lock, tint = SealColors.Indigo)
                                     }
                                     if (record.hasNote) {
-                                        SealChip("Note", icon = Icons.Rounded.TextSnippet, tint = SealColors.Cyan)
+                                        SealChip("Note", icon = Icons.AutoMirrored.Rounded.TextSnippet, tint = SealColors.Cyan)
                                     }
                                 }
                             }
@@ -672,7 +702,7 @@ fun SendScreen(
 
                             SubtleDivider()
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SealSectionLabel("Encrypted note", Icons.Rounded.TextSnippet, tint = SealColors.Cyan)
+                                SealSectionLabel("Encrypted note", Icons.AutoMirrored.Rounded.TextSnippet, tint = SealColors.Cyan)
                                 SealGlassTextField(
                                     value = note,
                                     onValueChange = { note = it },

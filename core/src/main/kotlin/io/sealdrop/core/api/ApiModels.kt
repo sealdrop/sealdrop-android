@@ -177,6 +177,141 @@ internal data class ErrorBody(
     val error: String? = null,
 )
 
+@Serializable
+data class InboxCreateRequest(
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("key_exchange") val keyExchange: String = "xwing-v1",
+    @SerialName("owner_token_hash") val ownerTokenHash: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("upload_pin") val uploadPin: String? = null,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class InboxCreateResponse(
+    @SerialName("inbox_id") val inboxId: String,
+    val tier: String,
+    @SerialName("max_files") val maxFiles: Int,
+    @SerialName("max_storage_bytes") val maxStorageBytes: Long,
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+    @SerialName("file_ttl_days") val fileTtlDays: Int,
+    @SerialName("inactivity_days") val inactivityDays: Int,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("expires_after_inactivity_at") val expiresAfterInactivityAt: String,
+)
+
+@Serializable
+data class InboxPublicInfoResponse(
+    @SerialName("inbox_id") val inboxId: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("is_accepting") val isAccepting: Boolean,
+    @SerialName("requires_pin") val requiresPin: Boolean,
+    @SerialName("unavailable_reason") val unavailableReason: String? = null,
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+)
+
+@Serializable
+data class InboxFileInitRequest(
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("chunk_count") val chunkCount: Int,
+    @SerialName("key_exchange") val keyExchange: String = "xwing-v1",
+    @SerialName("wrapped_file_key") val wrappedFileKey: String,
+    @SerialName("kem_ciphertext") val kemCiphertext: String,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class InboxFileInitResponse(
+    @SerialName("file_id") val fileId: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class InboxFileEntry(
+    @SerialName("file_id") val fileId: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("encrypted_metadata") val encryptedMetadata: String,
+    @SerialName("metadata_iv") val metadataIv: String,
+    @SerialName("file_iv") val fileIv: String,
+    @SerialName("wrapped_file_key") val wrappedFileKey: String,
+    @SerialName("kem_ciphertext") val kemCiphertext: String,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+    @SerialName("chunk_count") val chunkCount: Int,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class InboxOwnerStatus(
+    @SerialName("inbox_id") val inboxId: String,
+    @SerialName("display_name") val displayName: String,
+    val tier: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("is_paused") val isPaused: Boolean,
+    @SerialName("auto_paused_reason") val autoPausedReason: String? = null,
+    @SerialName("requires_pin") val requiresPin: Boolean,
+    @SerialName("file_count") val fileCount: Int,
+    @SerialName("storage_used_bytes") val storageUsedBytes: Long,
+    @SerialName("max_files") val maxFiles: Int,
+    @SerialName("max_storage_bytes") val maxStorageBytes: Long,
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+    @SerialName("file_ttl_days") val fileTtlDays: Int,
+    @SerialName("inactivity_days") val inactivityDays: Int,
+    @SerialName("last_owner_seen_at") val lastOwnerSeenAt: String,
+    @SerialName("created_at") val createdAt: String,
+)
+
+@Serializable
+data class InboxOwnerFilesResponse(
+    val inbox: InboxOwnerStatus,
+    val files: List<InboxFileEntry>,
+)
+
+@Serializable
+data class InboxPatchResponse(
+    val inbox: InboxOwnerStatus,
+)
+
+@Serializable
+data class InboxDomainResolveResponse(
+    val domain: String,
+    @SerialName("inbox_id") val inboxId: String,
+    val fingerprint: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("public_key") val publicKey: String,
+    @SerialName("is_accepting") val isAccepting: Boolean,
+    @SerialName("requires_pin") val requiresPin: Boolean,
+    @SerialName("unavailable_reason") val unavailableReason: String? = null,
+    @SerialName("max_file_size_bytes") val maxFileSizeBytes: Long,
+) {
+    fun asPublicInfo(): InboxPublicInfoResponse = InboxPublicInfoResponse(
+        inboxId = inboxId,
+        displayName = displayName,
+        keyExchange = keyExchange,
+        publicKey = publicKey,
+        isAccepting = isAccepting,
+        requiresPin = requiresPin,
+        unavailableReason = unavailableReason,
+        maxFileSizeBytes = maxFileSizeBytes,
+    )
+}
+
+@Serializable
+data class InboxOwnerSummaryResponse(
+    @SerialName("file_count") val fileCount: Int,
+    @SerialName("is_paused") val isPaused: Boolean,
+    @SerialName("auto_paused_reason") val autoPausedReason: String? = null,
+)
+
 class SealDropApiException(
     val statusCode: Int,
     val errorCode: String?,

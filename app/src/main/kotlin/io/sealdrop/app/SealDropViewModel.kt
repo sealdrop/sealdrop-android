@@ -1,21 +1,33 @@
 package io.sealdrop.app
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.sealdrop.app.auth.TurnstileManager
 import io.sealdrop.app.auth.TurnstileRequest
 import io.sealdrop.app.security.ServerUrlValidator
 import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.app.security.VaultInboxEntry
+import io.sealdrop.app.security.VaultPairedTarget
 import io.sealdrop.app.security.VaultSendRecord
 import io.sealdrop.app.security.VaultState
+import io.sealdrop.app.transfer.DecryptedInboxFile
 import io.sealdrop.app.transfer.DecryptedOwnerFile
 import io.sealdrop.app.transfer.HandoffOutcome
 import io.sealdrop.app.transfer.ProtectionMode
 import io.sealdrop.app.transfer.SavedDownload
 import io.sealdrop.app.transfer.SendOutcome
 import io.sealdrop.app.transfer.TransferProgress
+import io.sealdrop.core.api.InboxOwnerStatus
+import io.sealdrop.core.api.InboxPublicInfoResponse
 import io.sealdrop.core.api.PlusStatusResponse
 import io.sealdrop.core.api.ReceiveSessionResponse
 import io.sealdrop.core.api.SealDropApiException
@@ -112,6 +124,39 @@ data class DeleteLinkState(
     val error: String? = null,
 )
 
+data class OpenPersonalInboxState(
+    val origin: String,
+    val inboxId: String,
+    val secretKeyFragment: String,
+    val ownerToken: String,
+    val publicUrl: String,
+    val ownerUrl: String,
+    val fingerprint: String,
+    val status: InboxOwnerStatus? = null,
+    val files: List<DecryptedInboxFile> = emptyList(),
+    val failedCount: Int = 0,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+)
+
+data class ExternalInboxUploadState(
+    val origin: String,
+    val inboxId: String,
+    val pinnedFingerprint: String? = null,
+    val verifiedDomain: String? = null,
+    val info: InboxPublicInfoResponse? = null,
+    val computedFingerprint: String? = null,
+    val fingerprintMismatch: Boolean = false,
+    val unavailableMessage: String? = null,
+    val files: List<SelectedFileItem> = emptyList(),
+    val senderName: String = "",
+    val note: String = "",
+    val uploadPin: String = "",
+    val isLoading: Boolean = false,
+    val uploadedFilename: String? = null,
+    val error: String? = null,
+)
+
 class SealDropViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as SealDropApp
     private val vault = app.vault
@@ -164,6 +209,17 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     val dropHandoff: StateFlow<Pair<String, HandoffOutcome>?> = _dropHandoff.asStateFlow()
     private val _dropHandoffBusyId = MutableStateFlow<String?>(null)
     val dropHandoffBusyId: StateFlow<String?> = _dropHandoffBusyId.asStateFlow()
+    private val _personalInboxState = MutableStateFlow<OpenPersonalInboxState?>(null)
+    val personalInboxState: StateFlow<OpenPersonalInboxState?> = _personalInboxState.asStateFlow()
+    private val _externalInboxState = MutableStateFlow<ExternalInboxUploadState?>(null)
+    val externalInboxState: StateFlow<ExternalInboxUploadState?> = _externalInboxState.asStateFlow()
+    private val _unreadInboxCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val unreadInboxCounts: StateFlow<Map<String, Int>> = _unreadInboxCounts.asStateFlow()
+    private val inboxPollPrefs = application.getSharedPreferences("sealdrop_inbox_poll", Context.MODE_PRIVATE)
+
+    init {
+        pollPersonalInboxSummaries()
+    }
 
     // Open state
     private val _openInput = MutableStateFlow("")
@@ -790,6 +846,15 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     savedToVault = existing != null,
                 )
             }
+            is SealDropLink.InboxUpload -> {
+                openExternalInbox(parsed.origin, parsed.inboxId, parsed.fingerprint)
+            }
+            is SealDropLink.InboxDomain -> {
+                openDomainInbox(parsed.origin, parsed.domain)
+            }
+            is SealDropLink.InboxOwner -> {
+                importPersonalInboxOwnerLink(parsed)
+            }
         }
     }
 
@@ -926,7 +991,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess {
                 _deleteState.value = current.copy(isLoading = false, deleted = true)
                 if (!vaultLoadFailed.value) {
-                    runCatching { vault.removeSend(current.link.fileId) }
+                    runCatching { vault.removeSend(current.link.fileId) }.getOrNull()
                 }
                 _message.value = "File deleted and link revoked."
             }.onFailure { err ->
@@ -1004,18 +1069,515 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             viewModelScope.launch(Dispatchers.IO) { transfers.cleanupSecretTempUris(secretUris) }
         }
         clearOwnerInboxKeys(_ownerInbox.value)
+        clearPersonalInboxKeys(_personalInboxState.value)
         _openPreview.value?.clearKey()
         vault.wipeAll()
         _plusStatus.value = null
         _ownerInbox.value = null
+        _personalInboxState.value = null
+        _externalInboxState.value = null
+        _unreadInboxCounts.value = emptyMap()
+        inboxPollPrefs.edit().clear().apply()
         _openPreview.value = null
         _settingsFeedback.value = "Encrypted vault wiped."
         _message.value = "Encrypted vault wiped."
     }
 
+    // ─── Personal Sealed Inbox Actions ───────────────────────────────────────
+
+    private fun clearPersonalInboxKeys(state: OpenPersonalInboxState?) {
+        state?.files?.forEach { it.clearKey() }
+    }
+
+    fun createPersonalInbox(displayName: String, uploadPin: String, onSuccess: () -> Unit = {}) {
+        if (_receiveBusy.value) return
+        val origin = vaultState.value.serverUrl
+        val isPlus = plusTokenFor(origin) != null
+        val maxInboxes = if (isPlus) 5 else 1
+        if (vaultState.value.personalInboxes.size >= maxInboxes) {
+            _message.value = if (isPlus) {
+                "Maximum of 5 Personal Sealed Inboxes reached."
+            } else {
+                "Free tier includes 1 Personal Sealed Inbox. Add a SealDrop Plus token for up to 5."
+            }
+            return
+        }
+        _receiveBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                transfers.createPersonalInbox(
+                    client = clientFor(origin),
+                    origin = origin,
+                    displayName = displayName,
+                    uploadPin = uploadPin,
+                    plusToken = plusTokenFor(origin),
+                )
+            }.onSuccess { entry ->
+                safeVaultWrite { vault.addOrUpdateInbox(entry) }
+                openSavedPersonalInbox(entry)
+                _message.value = "Personal Sealed Inbox created."
+                onSuccess()
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not create personal inbox.")
+            }
+            _receiveBusy.value = false
+        }
+    }
+
+    fun importPersonalInboxOwnerLink(link: SealDropLink.InboxOwner, onSuccess: () -> Unit = {}) {
+        _selectedTab.value = SealTab.RECEIVE
+        _receiveBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                transfers.importPersonalInboxOwnerLink(clientFor(link.origin), link)
+            }.onSuccess { entry ->
+                safeVaultWrite { vault.addOrUpdateInbox(entry) }
+                openSavedPersonalInbox(entry)
+                _message.value = "Personal Sealed Inbox loaded."
+                onSuccess()
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not open personal inbox.")
+            }
+            _receiveBusy.value = false
+        }
+    }
+
+    fun importPersonalInboxOwnerLinkFromText(raw: String, onSuccess: () -> Unit = {}) {
+        val parsed = SealDropLinks.parse(raw)
+        if (parsed is SealDropLink.InboxOwner) {
+            importPersonalInboxOwnerLink(parsed, onSuccess)
+        } else {
+            _message.value = "Paste a complete owner link (/to/.../owner#sk=...&ot=...)."
+        }
+    }
+
+    fun openSavedPersonalInbox(entry: VaultInboxEntry) {
+        _selectedTab.value = SealTab.RECEIVE
+        _externalDrop.value = null
+        _externalInboxState.value = null
+        clearPersonalInboxKeys(_personalInboxState.value)
+        _personalInboxState.value = OpenPersonalInboxState(
+            origin = entry.origin,
+            inboxId = entry.inboxId,
+            secretKeyFragment = entry.secretKeyFragment,
+            ownerToken = entry.ownerToken,
+            publicUrl = entry.publicUrl,
+            ownerUrl = entry.ownerUrl,
+            fingerprint = entry.fingerprint,
+            isLoading = true,
+        )
+        refreshOpenPersonalInbox()
+    }
+
+    fun refreshOpenPersonalInbox() {
+        val current = _personalInboxState.value ?: return
+        _personalInboxState.value = current.copy(isLoading = true, error = null)
+        viewModelScope.launch {
+            runCatching {
+                transfers.fetchPersonalInboxFiles(
+                    client = clientFor(current.origin),
+                    inboxId = current.inboxId,
+                    secretKeyFragment = current.secretKeyFragment,
+                    ownerToken = current.ownerToken,
+                )
+            }.onSuccess { res ->
+                clearPersonalInboxKeys(_personalInboxState.value)
+                _personalInboxState.value = _personalInboxState.value?.copy(
+                    status = res.status,
+                    files = res.files,
+                    failedCount = res.failedCount,
+                    isLoading = false,
+                    error = null,
+                )
+                safeVaultWrite {
+                    vault.updateInboxMeta(
+                        inboxId = current.inboxId,
+                        displayName = res.status.displayName,
+                        isPaused = res.status.isPaused,
+                        requiresPin = res.status.requiresPin,
+                        pendingFileCount = res.status.fileCount,
+                    )
+                }
+                inboxPollPrefs.edit().putInt("count_${current.inboxId}", res.status.fileCount).apply()
+                _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
+            }.onFailure { err ->
+                _personalInboxState.value = _personalInboxState.value?.copy(
+                    isLoading = false,
+                    error = friendlyError(err, "Could not load personal inbox."),
+                )
+            }
+        }
+    }
+
+    fun downloadPersonalInboxFile(file: DecryptedInboxFile) {
+        val current = _personalInboxState.value ?: return
+        if (_downloadingFileId.value != null) return
+        _downloadingFileId.value = file.entry.fileId
+        viewModelScope.launch {
+            runCatching {
+                transfers.downloadPersonalInboxFile(clientFor(current.origin), current.inboxId, current.ownerToken, file)
+            }.onSuccess { saved ->
+                _lastDownload.value = saved
+                _message.value = "Saved ${saved.filename}"
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Download failed.")
+            }
+            _downloadingFileId.value = null
+        }
+    }
+
+    fun deletePersonalInboxFile(file: DecryptedInboxFile) {
+        val current = _personalInboxState.value ?: return
+        viewModelScope.launch {
+            runCatching {
+                transfers.deletePersonalInboxFile(clientFor(current.origin), current.inboxId, current.ownerToken, file.entry.fileId)
+            }.onSuccess {
+                file.clearKey()
+                val remaining = _personalInboxState.value?.files?.filterNot { it.entry.fileId == file.entry.fileId }.orEmpty()
+                val nextStatus = _personalInboxState.value?.status?.let {
+                    it.copy(fileCount = (it.fileCount - 1).coerceAtLeast(0), storageUsedBytes = (it.storageUsedBytes - file.entry.sizeBytes).coerceAtLeast(0L))
+                }
+                _personalInboxState.value = _personalInboxState.value?.copy(files = remaining, status = nextStatus)
+                if (nextStatus != null) {
+                    safeVaultWrite { vault.updateInboxMeta(current.inboxId, pendingFileCount = nextStatus.fileCount) }
+                }
+                _message.value = "File deleted."
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not delete file.")
+            }
+        }
+    }
+
+    fun togglePausePersonalInbox() {
+        val current = _personalInboxState.value ?: return
+        val status = current.status ?: return
+        viewModelScope.launch {
+            runCatching {
+                transfers.patchPersonalInbox(
+                    client = clientFor(current.origin),
+                    inboxId = current.inboxId,
+                    ownerToken = current.ownerToken,
+                    isPaused = !status.isPaused,
+                )
+            }.onSuccess { updated ->
+                _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
+                safeVaultWrite { vault.updateInboxMeta(current.inboxId, isPaused = updated.isPaused) }
+                _message.value = if (updated.isPaused) "Inbox paused." else "Inbox resumed."
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not update inbox.")
+            }
+        }
+    }
+
+    fun renamePersonalInbox(newName: String) {
+        val current = _personalInboxState.value ?: return
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                transfers.patchPersonalInbox(
+                    client = clientFor(current.origin),
+                    inboxId = current.inboxId,
+                    ownerToken = current.ownerToken,
+                    displayName = cleaned,
+                )
+            }.onSuccess { updated ->
+                _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
+                safeVaultWrite { vault.updateInboxMeta(current.inboxId, displayName = updated.displayName) }
+                _message.value = "Inbox renamed."
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not rename inbox.")
+            }
+        }
+    }
+
+    fun updatePinPersonalInbox(clearPin: Boolean, newPin: String?) {
+        val current = _personalInboxState.value ?: return
+        viewModelScope.launch {
+            runCatching {
+                transfers.patchPersonalInbox(
+                    client = clientFor(current.origin),
+                    inboxId = current.inboxId,
+                    ownerToken = current.ownerToken,
+                    clearPin = clearPin,
+                    newPin = if (clearPin) null else newPin?.trim(),
+                )
+            }.onSuccess { updated ->
+                _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
+                safeVaultWrite { vault.updateInboxMeta(current.inboxId, requiresPin = updated.requiresPin) }
+                _message.value = if (clearPin) "Upload PIN removed." else "Upload PIN updated."
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not update PIN.")
+            }
+        }
+    }
+
+    fun burnPersonalInbox() {
+        val current = _personalInboxState.value ?: return
+        viewModelScope.launch {
+            runCatching {
+                transfers.burnPersonalInbox(clientFor(current.origin), current.inboxId, current.ownerToken)
+            }.onSuccess {
+                clearPersonalInboxKeys(_personalInboxState.value)
+                _personalInboxState.value = null
+                _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
+                inboxPollPrefs.edit().remove("count_${current.inboxId}").apply()
+                safeVaultWrite { vault.removeInbox(current.inboxId) }
+                _message.value = "Personal Sealed Inbox permanently burned."
+            }.onFailure { err ->
+                _message.value = friendlyError(err, "Could not burn inbox.")
+            }
+        }
+    }
+
+    fun closePersonalInbox() {
+        clearPersonalInboxKeys(_personalInboxState.value)
+        _personalInboxState.value = null
+    }
+
+    fun pollPersonalInboxSummaries() {
+        val inboxes = vaultState.value.personalInboxes
+        if (inboxes.isEmpty()) return
+        viewModelScope.launch {
+            val nextUnread = _unreadInboxCounts.value.toMutableMap()
+            for (entry in inboxes) {
+                val summary = runCatching {
+                    transfers.getPersonalInboxSummary(clientFor(entry.origin), entry.inboxId, entry.ownerToken)
+                }.getOrNull() ?: continue
+                val key = "count_${entry.inboxId}"
+                val lastKnown = inboxPollPrefs.getInt(key, entry.pendingFileCount)
+                if (summary.fileCount > lastKnown) {
+                    val delta = summary.fileCount - lastKnown
+                    val updatedUnread = (nextUnread[entry.inboxId] ?: 0) + delta
+                    nextUnread[entry.inboxId] = updatedUnread
+                    inboxPollPrefs.edit().putInt(key, summary.fileCount).apply()
+                    notifyInboxFilesArrived(entry.displayName, delta, entry.inboxId.hashCode())
+                } else if (summary.fileCount < lastKnown) {
+                    inboxPollPrefs.edit().putInt(key, summary.fileCount.coerceAtLeast(0)).apply()
+                    nextUnread[entry.inboxId] = (nextUnread[entry.inboxId] ?: 0).coerceAtMost(summary.fileCount.coerceAtLeast(0))
+                    if (nextUnread[entry.inboxId] == 0) nextUnread.remove(entry.inboxId)
+                }
+            }
+            _unreadInboxCounts.value = nextUnread
+        }
+    }
+
+    private fun notifyInboxFilesArrived(inboxName: String, delta: Int, notificationId: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val label = if (delta == 1) "1 new encrypted file" else "$delta new encrypted files"
+            val notif = NotificationCompat.Builder(app, SealDropApp.TRANSFER_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(inboxName)
+                .setContentText(label)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(notificationId, notif)
+        }.getOrNull()
+    }
+
+    fun openDomainInbox(origin: String, domain: String) {
+        _selectedTab.value = SealTab.RECEIVE
+        _ownerInbox.value = null
+        _personalInboxState.value = null
+        _externalDrop.value = null
+        _externalInboxState.value = ExternalInboxUploadState(
+            origin = origin,
+            inboxId = "",
+            verifiedDomain = domain,
+            isLoading = true,
+        )
+        viewModelScope.launch {
+            runCatching {
+                transfers.resolveDomainInbox(clientFor(origin), domain)
+            }.onSuccess { resolved ->
+                val computedFp = SealDropLinks.computePublicKeyFingerprint(resolved.publicKey)
+                val mismatch = computedFp != resolved.fingerprint
+                val unavailable = when {
+                    mismatch -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
+                    !resolved.isAccepting -> when (resolved.unavailableReason) {
+                        "paused" -> "This Personal Sealed Inbox is paused by its owner."
+                        "inactive" -> "This inbox was automatically paused due to owner inactivity."
+                        "full" -> "This inbox is temporarily full."
+                        else -> "This inbox is not accepting files right now."
+                    }
+                    else -> null
+                }
+                _externalInboxState.value = _externalInboxState.value?.copy(
+                    inboxId = resolved.inboxId,
+                    pinnedFingerprint = resolved.fingerprint,
+                    verifiedDomain = resolved.domain,
+                    info = resolved.asPublicInfo(),
+                    computedFingerprint = computedFp,
+                    fingerprintMismatch = mismatch,
+                    unavailableMessage = unavailable,
+                    isLoading = false,
+                )
+            }.onFailure { err ->
+                val msg = when ((err as? SealDropApiException)?.errorCode) {
+                    "fingerprint_mismatch" -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
+                    "dns_record_not_found" -> "No _sealdrop.$domain DNS TXT record was found."
+                    else -> friendlyError(err, "Could not resolve _sealdrop.$domain.")
+                }
+                _externalInboxState.value = _externalInboxState.value?.copy(
+                    isLoading = false,
+                    fingerprintMismatch = (err as? SealDropApiException)?.errorCode == "fingerprint_mismatch",
+                    error = msg,
+                )
+            }
+        }
+    }
+
+    fun openExternalInbox(origin: String, inboxId: String, pinnedFingerprint: String?) {
+        _selectedTab.value = SealTab.RECEIVE
+        _ownerInbox.value = null
+        _personalInboxState.value = null
+        _externalDrop.value = null
+        _externalInboxState.value = ExternalInboxUploadState(
+            origin = origin,
+            inboxId = inboxId,
+            pinnedFingerprint = pinnedFingerprint,
+            isLoading = true,
+        )
+        viewModelScope.launch {
+            runCatching {
+                transfers.loadPersonalInboxPublicInfo(clientFor(origin), inboxId)
+            }.onSuccess { info ->
+                val computedFp = SealDropLinks.computePublicKeyFingerprint(info.publicKey)
+                val mismatch = !pinnedFingerprint.isNullOrBlank() && pinnedFingerprint != computedFp
+                val unavailable = when {
+                    mismatch -> "Security warning: server public key does not match the pinned fingerprint (#fp=). Upload is blocked."
+                    !info.isAccepting -> when (info.unavailableReason) {
+                        "paused" -> "This Personal Sealed Inbox is paused by its owner."
+                        "inactive" -> "This inbox was automatically paused due to owner inactivity."
+                        "full" -> "This inbox is temporarily full."
+                        else -> "This inbox is not accepting files right now."
+                    }
+                    else -> null
+                }
+                _externalInboxState.value = _externalInboxState.value?.copy(
+                    info = info,
+                    computedFingerprint = computedFp,
+                    fingerprintMismatch = mismatch,
+                    unavailableMessage = unavailable,
+                    isLoading = false,
+                )
+            }.onFailure { err ->
+                _externalInboxState.value = _externalInboxState.value?.copy(
+                    isLoading = false,
+                    error = friendlyError(err, "Could not load Personal Sealed Inbox."),
+                )
+            }
+        }
+    }
+
+    fun openPairedTarget(target: VaultPairedTarget) {
+        openExternalInbox(target.origin, target.inboxId, target.fingerprint)
+    }
+
+    fun togglePairExternalInbox() {
+        val current = _externalInboxState.value ?: return
+        val info = current.info ?: return
+        val fp = current.computedFingerprint ?: return
+        if (current.fingerprintMismatch) return
+        val exists = vaultState.value.pairedTargets.any { it.inboxId == current.inboxId }
+        if (exists) {
+            safeVaultWrite { vault.removePairedTarget(current.inboxId) }
+            _message.value = "Device unpaired."
+        } else {
+            val target = VaultPairedTarget(
+                inboxId = current.inboxId,
+                displayName = info.displayName,
+                origin = current.origin,
+                publicKey = info.publicKey,
+                fingerprint = fp,
+                publicUrl = SealDropLinks.buildInboxLink(current.inboxId, fp, current.origin),
+                requiresPin = info.requiresPin,
+                pairedAtEpochMs = System.currentTimeMillis(),
+            )
+            safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+            _message.value = "Paired ${info.displayName} for 1-tap sending."
+        }
+    }
+
+    fun setExternalInboxFiles(uris: List<Uri>) {
+        val current = _externalInboxState.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = uris.map { uri ->
+                val (name, size) = transfers.inspectFileName(uri)
+                SelectedFileItem(uri, name, size)
+            }
+            withContext(Dispatchers.Main) {
+                _externalInboxState.value = _externalInboxState.value?.copy(files = items, uploadedFilename = null, error = null)
+            }
+        }
+    }
+
+    fun updateExternalInboxFields(senderName: String? = null, note: String? = null, pin: String? = null) {
+        val current = _externalInboxState.value ?: return
+        _externalInboxState.value = current.copy(
+            senderName = senderName ?: current.senderName,
+            note = note ?: current.note,
+            uploadPin = pin ?: current.uploadPin,
+        )
+    }
+
+    fun uploadExternalInbox() {
+        val current = _externalInboxState.value ?: return
+        val info = current.info ?: return
+        if (current.files.isEmpty() || _receiveBusy.value || current.fingerprintMismatch) return
+        _receiveBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                transfers.uploadToPersonalInbox(
+                    client = clientFor(current.origin),
+                    origin = current.origin,
+                    inboxId = current.inboxId,
+                    info = info,
+                    pinnedFingerprint = current.pinnedFingerprint,
+                    uris = current.files.map { it.uri },
+                    senderName = current.senderName,
+                    note = current.note,
+                    uploadPin = current.uploadPin,
+                    plusToken = plusTokenFor(current.origin),
+                )
+            }.onSuccess { filename ->
+                _externalInboxState.value = _externalInboxState.value?.copy(
+                    files = emptyList(),
+                    note = "",
+                    uploadedFilename = filename,
+                    error = null,
+                )
+                _message.value = "Delivered to ${info.displayName}"
+            }.onFailure { err ->
+                val msg = when ((err as? SealDropApiException)?.errorCode) {
+                    "pin_required" -> "This inbox requires an upload PIN."
+                    "invalid_pin" -> "Incorrect upload PIN."
+                    "too_many_pin_attempts" -> "Too many incorrect PIN attempts. Please wait 15 minutes."
+                    "inbox_paused" -> "This inbox is paused by its owner."
+                    "inbox_inactive" -> "This inbox was paused due to inactivity."
+                    "inbox_full" -> "This inbox is temporarily full."
+                    else -> friendlyError(err, "Upload failed.")
+                }
+                _externalInboxState.value = _externalInboxState.value?.copy(error = msg)
+            }
+            _receiveBusy.value = false
+        }
+    }
+
+    fun closeExternalInbox() {
+        _externalInboxState.value = null
+    }
+
     override fun onCleared() {
         loadJob?.cancel()
         clearOwnerInboxKeys(_ownerInbox.value)
+        clearPersonalInboxKeys(_personalInboxState.value)
         _openPreview.value?.clearKey()
         super.onCleared()
     }

@@ -16,8 +16,8 @@ Native Android app for [SealDrop](https://sealdrop.io) — built with Kotlin, Je
 ## Features
 
 - **Send**: Pick files or share directly via Android Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), stream-encrypt with AES-256-GCM (`stream-v1`) inside a Foreground Service, optional size padding (`standard` / `enhanced` / `maximum`), passphrase or access code protection, encrypted note, revoke/delete link, QR code, and 10-minute device handoff code.
-- **Receive Drops**: Create post-quantum **X-Wing** (`ML-KEM-768 + X25519`) receive drops, store owner keys encrypted in hardware-backed **Android Keystore**, inspect/decrypt received files (`xwing-v1` and legacy `p256-v1`), and upload files into external `/r/<dropId>` drops.
-- **Open / Download**: Paste SealDrop URLs or 15-character handoff codes, scan QR codes locally via **CameraX + ZXing** (100% FOSS), verify chained SHA-256 before committing to `Downloads`, and inspect/revoke `/s/<id>/delete` links.
+- **Receive Drops & Personal Sealed Inbox**: Create post-quantum **X-Wing** (`ML-KEM-768 + X25519`) temporary drops and reusable **Personal Sealed Inboxes** (`/to/<id>#fp=...` or `/to/@<domain>` via `_sealdrop.<domain>` DNS TXT), store owner keys and paired-device public targets encrypted in hardware-backed **Android Keystore**, get local zero-knowledge arrival notifications via `/owner/summary` (zero FCM/Play Services), manage pause/rename/PIN/burn controls, inspect/decrypt received files (`xwing-v1` and legacy `p256-v1`), upload to external `/r/` or `/to/` links, and send in 1 tap from the Send to Device strip.
+- **Open / Download**: Paste SealDrop URLs (`/s/`, `/r/`, `/to/`) or 15-character handoff codes, open verified App Links, scan QR codes locally via **CameraX + ZXing** (100% FOSS), verify chained SHA-256 before committing to `Downloads`, and inspect/revoke `/s/<id>/delete` links.
 - **Settings**: Custom self-hosted server origin (`https://` required for remote hosts), SealDrop Plus `sdp_v1` token stored in Keystore, `FLAG_SECURE` screenshot blocking, vault wipe, and EN/CS/MK localization.
 
 ## Cryptography

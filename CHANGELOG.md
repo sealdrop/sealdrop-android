@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 (2026-12-24)
+
+- Added Personal Sealed Inbox & 1-tap cross-device pairing with `/to/` App Links and custom-domain `/to/@domain` DNS TXT resolution (full 32-byte SHA-256 fingerprint verification).
+- Added passive zero-knowledge arrival notifications (100% FOSS, zero FCM / Play Services) via `/owner/summary` without resetting inactivity timers.
+- Added Free (`1`) and Plus (`5`) personal inbox caps, full `en`/`cs`/`mk` inbox localization, and fixed nested card layout and deprecated icon warnings.
+
 ## 0.2.3 (2026-12-24)
 
 - Include 5 Fastlane `1080x2400` phone screenshots (`en-US/images/phoneScreenshots/1.png`–`5.png`) in the tagged release for F-Droid.
