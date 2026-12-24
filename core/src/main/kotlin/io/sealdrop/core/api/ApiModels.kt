@@ -38,6 +38,7 @@ data class PlusStatusResponse(
     val source: String? = null,
     val plan: String? = null,
     @SerialName("expires_at") val expiresAt: String? = null,
+    val reason: String? = null,
     val limits: PlusLimits,
 )
 

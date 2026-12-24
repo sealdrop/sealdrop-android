@@ -25,40 +25,68 @@ import kotlinx.coroutines.launch
 class TransferForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectorJob: Job? = null
+    private var lastStartId: Int = -1
+    private var isForeground: Boolean = false
+    private var lastNotifyMs: Long = 0L
+    private var lastStage: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val app = application as SealDropApp
-        if (intent?.action == ACTION_CANCEL_TRANSFER) {
-            app.transferManager.cancelCurrentTransfer()
-            stopSelfCleanly()
-            return START_NOT_STICKY
-        }
-
         val initial = app.transferManager.activeTransfer.value
         val notification = buildNotification(initial)
-        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
+
+        if (!isForeground) {
+            val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+            val started = runCatching {
+                ServiceCompat.startForeground(this, NOTIF_ID, notification, fgType)
+            }.isSuccess
+            if (!started) {
+                stopSelfCleanly(startId)
+                return START_NOT_STICKY
+            }
+            isForeground = true
+            lastNotifyMs = System.currentTimeMillis()
+            lastStage = initial?.stage
         }
-        ServiceCompat.startForeground(this, NOTIF_ID, notification, fgType)
+
+        if (intent?.action == ACTION_CANCEL_TRANSFER) {
+            app.transferManager.cancelCurrentTransfer()
+            stopSelfCleanly(startId)
+            return START_NOT_STICKY
+        }
 
         if (collectorJob == null) {
             collectorJob = serviceScope.launch {
                 val nm = getSystemService(NotificationManager::class.java)
                 app.transferManager.activeTransfer.collect { progress ->
                     if (progress == null) {
-                        stopSelfCleanly()
+                        stopSelfCleanly(lastStartId)
                     } else {
-                        nm?.notify(NOTIF_ID, buildNotification(progress))
+                        val now = System.currentTimeMillis()
+                        if (progress.stage != lastStage || now - lastNotifyMs >= NOTIFY_THROTTLE_MS) {
+                            lastStage = progress.stage
+                            lastNotifyMs = now
+                            runCatching { nm?.notify(NOTIF_ID, buildNotification(progress)) }
+                        }
                     }
                 }
             }
         }
 
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val app = application as SealDropApp
+        app.transferManager.cancelCurrentTransfer()
+        stopSelfCleanly(startId)
     }
 
     private fun buildNotification(progress: TransferProgress?): Notification {
@@ -83,9 +111,9 @@ class TransferForegroundService : Service() {
         val text = progress?.stage ?: "Working…"
         val fraction = progress?.fraction
         val icon = if (progress?.direction == TransferDirection.DOWNLOAD) {
-            android.R.drawable.stat_sys_download
+            android.R.drawable.stat_sys_download_done
         } else {
-            android.R.drawable.stat_sys_upload
+            android.R.drawable.stat_sys_upload_done
         }
 
         return NotificationCompat.Builder(this, SealDropApp.TRANSFER_CHANNEL_ID)
@@ -100,18 +128,27 @@ class TransferForegroundService : Service() {
             .build()
     }
 
-    private fun stopSelfCleanly() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+    private fun stopSelfCleanly(startId: Int) {
+        collectorJob?.cancel()
+        collectorJob = null
+        if (isForeground) {
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            isForeground = false
+        }
+        if (startId > 0) stopSelf(startId) else stopSelf()
     }
 
     override fun onDestroy() {
+        collectorJob?.cancel()
+        collectorJob = null
+        isForeground = false
         serviceScope.cancel()
         super.onDestroy()
     }
 
     companion object {
         const val NOTIF_ID = 4107
+        private const val NOTIFY_THROTTLE_MS = 250L
         const val ACTION_START = "io.sealdrop.app.action.START_TRANSFER"
         const val ACTION_CANCEL_TRANSFER = "io.sealdrop.app.action.CANCEL_TRANSFER"
 

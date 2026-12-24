@@ -5,10 +5,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import io.sealdrop.core.api.BrowserAuthGrant
+import io.sealdrop.core.api.CliConfigResponse
+import io.sealdrop.core.api.SealDropApiException
 import io.sealdrop.core.api.SealDropClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 object BrowserAuthHelper {
     private const val POLL_INTERVAL_MS = 1_500L
@@ -24,9 +27,14 @@ object BrowserAuthHelper {
                 .launchUrl(context, uri)
         }.isSuccess
         if (!launched) {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+            val fallback = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            if (fallback.isFailure) {
+                throw IllegalStateException("No browser available to complete human verification.")
+            }
         }
     }
 
@@ -36,9 +44,10 @@ object BrowserAuthHelper {
         sizeBytes: Long,
         expiryPreset: String,
         plusToken: String?,
+        prefetchedConfig: CliConfigResponse? = null,
         onWaiting: (String) -> Unit,
     ): BrowserAuthGrant? = withContext(Dispatchers.IO) {
-        val config = client.getCliConfig(plusToken)
+        val config = prefetchedConfig ?: client.getCliConfig(plusToken)
         if (!config.uploadAuthorizationRequired) return@withContext null
 
         val (requestNonce, deviceSecret) = client.newAuthNonce()
@@ -58,7 +67,14 @@ object BrowserAuthHelper {
         val deadline = System.currentTimeMillis() + MAX_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
             delay(POLL_INTERVAL_MS)
-            val status = client.pollAuthStatus(requestNonce, deviceSecret)
+            val status = try {
+                client.pollAuthStatus(requestNonce, deviceSecret)
+            } catch (_: IOException) {
+                continue
+            } catch (err: SealDropApiException) {
+                if (err.statusCode in 500..599) continue
+                throw err
+            }
             when (status.status) {
                 "approved" -> {
                     val grantId = status.grantId

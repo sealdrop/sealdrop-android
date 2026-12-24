@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
@@ -53,8 +56,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +74,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +90,7 @@ import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealScreenHeader
 import io.sealdrop.app.theme.SealSectionLabel
+import io.sealdrop.app.theme.SealStatusBanner
 import io.sealdrop.app.theme.SubtleDivider
 import io.sealdrop.app.transfer.ProtectionMode
 import io.sealdrop.core.crypto.Padding
@@ -119,6 +127,7 @@ fun SendScreen(
     val selectedFiles by viewModel.sendFiles.collectAsState()
     val vaultState by viewModel.vaultState.collectAsState()
     val busy by viewModel.sendBusy.collectAsState()
+    val resetToken by viewModel.sendDraftResetToken.collectAsState()
 
     var expiryPreset by remember { mutableStateOf("open-once") }
     var paddingLevel by remember { mutableStateOf(PaddingLevel.STANDARD) }
@@ -130,7 +139,18 @@ fun SendScreen(
     var wantDeleteLink by remember { mutableStateOf(true) }
     var showMoreOptions by remember { mutableStateOf(false) }
     var showSecretTextSheet by remember { mutableStateOf(false) }
+    var secretTextError by remember { mutableStateOf<String?>(null) }
     var qrPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(resetToken) {
+        if (resetToken > 0) {
+            passphrase = ""
+            showPassphrase = false
+            accessCode = PassphraseCrypto.generateAccessCode()
+            note = ""
+            showMoreOptions = false
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -139,9 +159,25 @@ fun SendScreen(
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(25),
+        ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.addSendUris(uris, replace = false)
+        if (uris.isNotEmpty()) viewModel.addSendUris(uris.take(25), replace = false)
+    }
+
+    fun launchFilePicker() {
+        if (busy) return
+        runCatching { filePicker.launch(arrayOf("*/*")) }
+            .onFailure { viewModel.showMessage("No file picker available on this device.") }
+    }
+
+    fun launchMediaPicker() {
+        if (busy) return
+        val ok = runCatching {
+            mediaPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+            )
+        }.isSuccess
+        if (!ok) launchFilePicker()
     }
 
     val hasFiles = selectedFiles.isNotEmpty()
@@ -153,6 +189,7 @@ fun SendScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(top = 14.dp, bottom = if (hasFiles) 104.dp else 28.dp),
@@ -160,7 +197,7 @@ fun SendScreen(
         ) {
             SealScreenHeader(
                 title = stringResource(R.string.tab_send),
-                subtitle = "End-to-end encrypted. Your key never leaves this device.",
+                subtitle = stringResource(R.string.send_subtitle),
                 compact = hasFiles,
                 onSettingsClick = viewModel::openSettings,
             )
@@ -169,9 +206,7 @@ fun SendScreen(
                 // Hero Drop Zone Card matching iOS logoAndPickerButton
                 SealCard(
                     contentPadding = 0.dp,
-                    modifier = Modifier.clickable(enabled = !busy) {
-                        filePicker.launch(arrayOf("*/*"))
-                    },
+                    modifier = Modifier.clickable(enabled = !busy) { launchFilePicker() },
                 ) {
                     Column(
                         modifier = Modifier
@@ -223,18 +258,19 @@ fun SendScreen(
                         icon = Icons.Rounded.PhotoLibrary,
                         tint = SealColors.Cyan,
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            mediaPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
+                        onClick = { launchMediaPicker() },
                     )
                     QuickActionTile(
                         label = "Secret text",
                         icon = Icons.Rounded.Description,
                         tint = SealColors.Indigo,
                         modifier = Modifier.weight(1f),
-                        onClick = { showSecretTextSheet = true },
+                        onClick = {
+                            if (!busy) {
+                                secretTextError = null
+                                showSecretTextSheet = true
+                            }
+                        },
                     )
                 }
 
@@ -262,7 +298,8 @@ fun SendScreen(
                     }
 
                     vaultState.recentSends.forEach { record ->
-                        SealCard(contentPadding = 14.dp) {
+                        key(record.fileId) {
+                            SealCard(contentPadding = 14.dp) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -344,10 +381,11 @@ fun SendScreen(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = SealColors.ErrorRed, modifier = Modifier.size(13.dp))
-                                        Text("Revoke", color = SealColors.ErrorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(stringResource(R.string.action_delete), color = SealColors.ErrorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -418,7 +456,7 @@ fun SendScreen(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { filePicker.launch(arrayOf("*/*")) }
+                                .clickable(enabled = !busy) { launchFilePicker() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
@@ -458,6 +496,11 @@ fun SendScreen(
                                 tint = fieldTint,
                                 monospace = true,
                                 masked = !showPassphrase,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (showPassphrase) KeyboardType.Ascii else KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
                                 trailingContent = {
                                     Icon(
                                         imageVector = if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -672,6 +715,7 @@ fun SendScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .imePadding()
                     .background(
                         Brush.verticalGradient(
                             listOf(Color.Transparent, SealColors.BgDeep.copy(alpha = 0.90f), SealColors.BgDeep),
@@ -703,11 +747,19 @@ fun SendScreen(
 
     if (showSecretTextSheet) {
         SecretTextComposerSheet(
-            onDismiss = { showSecretTextSheet = false },
+            errorMessage = secretTextError,
+            onDismiss = {
+                secretTextError = null
+                showSecretTextSheet = false
+            },
             onPrepare = { name, body ->
-                viewModel.prepareSecretText(name, body) {
-                    showSecretTextSheet = false
-                }
+                secretTextError = null
+                viewModel.prepareSecretText(
+                    filename = name,
+                    content = body,
+                    onDone = { showSecretTextSheet = false },
+                    onError = { err -> secretTextError = err },
+                )
             },
         )
     }
@@ -777,12 +829,13 @@ private fun SmallCircleAction(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SecretTextComposerSheet(
+    errorMessage: String?,
     onDismiss: () -> Unit,
     onPrepare: (filename: String, content: String) -> Unit,
 ) {
     var filename by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
-    val byteCount = text.toByteArray(Charsets.UTF_8).size
+    val byteCount = remember(text) { text.toByteArray(Charsets.UTF_8).size }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -793,6 +846,9 @@ private fun SecretTextComposerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -804,8 +860,12 @@ private fun SecretTextComposerSheet(
             ) {
                 Text("Secret text", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = SealColors.TextSecondary)
+                    Text(stringResource(R.string.action_cancel), color = SealColors.TextSecondary)
                 }
+            }
+
+            errorMessage?.let { err ->
+                SealStatusBanner(Icons.Rounded.ErrorOutline, err, SealColors.ErrorRed)
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -816,6 +876,11 @@ private fun SecretTextComposerSheet(
                     placeholder = "secret-note.txt",
                     tint = SealColors.Indigo,
                     monospace = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
                 )
             }
 
@@ -841,6 +906,10 @@ private fun SecretTextComposerSheet(
                     singleLine = false,
                     minLines = 7,
                     maxLines = 12,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        autoCorrectEnabled = false,
+                    ),
                 )
             }
 

@@ -16,6 +16,7 @@ import io.sealdrop.app.transfer.SendOutcome
 import io.sealdrop.app.transfer.TransferProgress
 import io.sealdrop.core.api.PlusStatusResponse
 import io.sealdrop.core.api.ReceiveSessionResponse
+import io.sealdrop.core.api.SealDropApiException
 import io.sealdrop.core.api.SealDropClient
 import io.sealdrop.core.api.SendStatusResponse
 import io.sealdrop.core.crypto.Base64Url
@@ -28,6 +29,7 @@ import io.sealdrop.core.crypto.SealDropLink
 import io.sealdrop.core.crypto.SealDropLinks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +51,32 @@ data class OpenSendPreview(
     val fileIv: String,
     val expiresAt: String,
     val remainingDownloads: Int,
-)
+) {
+    fun clearKey() {
+        fileKey.fill(0)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is OpenSendPreview) return false
+        return link == other.link &&
+            metadata == other.metadata &&
+            fileKey.contentEquals(other.fileKey) &&
+            fileIv == other.fileIv &&
+            expiresAt == other.expiresAt &&
+            remainingDownloads == other.remainingDownloads
+    }
+
+    override fun hashCode(): Int {
+        var result = link.hashCode()
+        result = 31 * result + metadata.hashCode()
+        result = 31 * result + fileKey.contentHashCode()
+        result = 31 * result + fileIv.hashCode()
+        result = 31 * result + expiresAt.hashCode()
+        result = 31 * result + remainingDownloads
+        return result
+    }
+}
 
 data class OpenOwnerInboxState(
     val origin: String,
@@ -58,6 +85,7 @@ data class OpenOwnerInboxState(
     val privateKeyFragment: String,
     val keyExchange: String,
     val files: List<DecryptedOwnerFile> = emptyList(),
+    val failedCount: Int = 0,
     val isLoading: Boolean = false,
     val error: String? = null,
     val savedToVault: Boolean = false,
@@ -88,6 +116,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     private val transfers = app.transferManager
 
     val vaultState: StateFlow<VaultState> = vault.state
+    val vaultLoadFailed: StateFlow<Boolean> = vault.loadFailed
     val activeTransfer: StateFlow<TransferProgress?> = transfers.activeTransfer
 
     private val _selectedTab = MutableStateFlow(SealTab.SEND)
@@ -99,6 +128,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _sendDraftResetToken = MutableStateFlow(0)
+    val sendDraftResetToken: StateFlow<Int> = _sendDraftResetToken.asStateFlow()
+
     // Send state
     private val _sendFiles = MutableStateFlow<List<SelectedFileItem>>(emptyList())
     val sendFiles: StateFlow<List<SelectedFileItem>> = _sendFiles.asStateFlow()
@@ -106,6 +138,8 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     val sendOutcome: StateFlow<SendOutcome?> = _sendOutcome.asStateFlow()
     private val _showSendResultSheet = MutableStateFlow(false)
     val showSendResultSheet: StateFlow<Boolean> = _showSendResultSheet.asStateFlow()
+    private val _sendResultFeedback = MutableStateFlow<String?>(null)
+    val sendResultFeedback: StateFlow<String?> = _sendResultFeedback.asStateFlow()
     private val _sendHandoff = MutableStateFlow<HandoffOutcome?>(null)
     val sendHandoff: StateFlow<HandoffOutcome?> = _sendHandoff.asStateFlow()
     private val _sendHandoffBusy = MutableStateFlow(false)
@@ -116,12 +150,16 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     // Receive state
     private val _receiveBusy = MutableStateFlow(false)
     val receiveBusy: StateFlow<Boolean> = _receiveBusy.asStateFlow()
+    private val _downloadingFileId = MutableStateFlow<String?>(null)
+    val downloadingFileId: StateFlow<String?> = _downloadingFileId.asStateFlow()
     private val _ownerInbox = MutableStateFlow<OpenOwnerInboxState?>(null)
     val ownerInbox: StateFlow<OpenOwnerInboxState?> = _ownerInbox.asStateFlow()
     private val _externalDrop = MutableStateFlow<ExternalDropUploadState?>(null)
     val externalDrop: StateFlow<ExternalDropUploadState?> = _externalDrop.asStateFlow()
     private val _dropHandoff = MutableStateFlow<Pair<String, HandoffOutcome>?>(null)
     val dropHandoff: StateFlow<Pair<String, HandoffOutcome>?> = _dropHandoff.asStateFlow()
+    private val _dropHandoffBusyId = MutableStateFlow<String?>(null)
+    val dropHandoffBusyId: StateFlow<String?> = _dropHandoffBusyId.asStateFlow()
 
     // Open state
     private val _openInput = MutableStateFlow("")
@@ -140,17 +178,63 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     // Settings state
     private val _plusStatus = MutableStateFlow<PlusStatusResponse?>(null)
     val plusStatus: StateFlow<PlusStatusResponse?> = _plusStatus.asStateFlow()
+    private val _settingsFeedback = MutableStateFlow<String?>(null)
+    val settingsFeedback: StateFlow<String?> = _settingsFeedback.asStateFlow()
     private val _settingsBusy = MutableStateFlow(false)
     val settingsBusy: StateFlow<Boolean> = _settingsBusy.asStateFlow()
 
+    private var loadJob: Job? = null
+
     private fun clientFor(origin: String = vaultState.value.serverUrl): SealDropClient =
-        SealDropClient(baseUrl = origin)
+        SealDropClient(baseUrl = origin, http = app.httpClient)
+
+    private fun plusTokenFor(origin: String): String? {
+        val state = vaultState.value
+        val token = state.plusToken?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val allowedOrigin = (state.plusTokenOrigin ?: state.serverUrl).trimEnd('/')
+        return if (origin.trimEnd('/').equals(allowedOrigin, ignoreCase = true)) token else null
+    }
+
+    private fun friendlyError(err: Throwable, fallback: String): String {
+        if (err is SealDropApiException) {
+            return when (err.errorCode) {
+                "file_too_large_free_tier" -> "File exceeds the free tier limit (2 GB). Use SealDrop Plus for up to 25 GB."
+                "file_too_large" -> "File exceeds the maximum upload size."
+                "rate_limit_exceeded" -> {
+                    val wait = err.retryAfterSeconds
+                    if (wait != null && wait > 0L) {
+                        "Rate limit reached. Try again in ${wait}s."
+                    } else {
+                        "Rate limit reached. Please wait and try again."
+                    }
+                }
+                "storage_capacity_reached" -> "Server storage capacity is temporarily full. Try again later."
+                "file_not_found" -> "This file does not exist or has expired."
+                "drop_not_found", "drop_closed" -> "This receive drop is closed or expired."
+                "invalid_upload_grant", "upload_authorization_required" -> "Browser verification expired. Please retry."
+                else -> err.message ?: fallback
+            }
+        }
+        return err.message?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    private fun safeVaultWrite(block: () -> Unit): Boolean =
+        runCatching(block).onFailure { err ->
+            val msg = err.message ?: "Could not update encrypted vault."
+            _message.value = msg
+            if (_showSettings.value) _settingsFeedback.value = msg
+        }.isSuccess
+
+    private fun clearOwnerInboxKeys(inbox: OpenOwnerInboxState?) {
+        inbox?.files?.forEach { it.clearKey() }
+    }
 
     fun selectTab(tab: SealTab) {
         _selectedTab.value = tab
     }
 
     fun openSettings() {
+        _settingsFeedback.value = null
         _showSettings.value = true
     }
 
@@ -166,10 +250,19 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         _message.value = text
     }
 
+    fun showSendResultFeedback(text: String) {
+        _sendResultFeedback.value = text
+    }
+
+    fun clearSettingsFeedback() {
+        _settingsFeedback.value = null
+    }
+
     fun cancelTransfer() {
         transfers.cancelCurrentTransfer()
         _sendBusy.value = false
         _receiveBusy.value = false
+        _downloadingFileId.value = null
         _openBusy.value = false
         _message.value = "Transfer cancelled."
     }
@@ -179,20 +272,31 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     fun addSendUris(uris: List<Uri>, replace: Boolean = false) {
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) {
-                uris.map { uri ->
-                    val (name, size) = transfers.inspectFileName(uri)
-                    SelectedFileItem(uri, name, size)
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        val (name, size) = transfers.inspectFileName(uri)
+                        SelectedFileItem(uri, name, size)
+                    }.getOrNull()
                 }
+            }
+            if (items.isEmpty()) {
+                _message.value = "Could not access selected file(s)."
+                return@launch
+            }
+            if (replace) {
+                val oldSecretUris = _sendFiles.value.map { it.uri }.filterNot { it in uris }
+                withContext(Dispatchers.IO) { transfers.cleanupSecretTempUris(oldSecretUris) }
             }
             _sendFiles.value = if (replace) items else (_sendFiles.value + items).distinctBy { it.uri }
             _sendOutcome.value = null
             _showSendResultSheet.value = false
+            _sendResultFeedback.value = null
             _sendHandoff.value = null
             _selectedTab.value = SealTab.SEND
         }
     }
 
-    fun prepareSecretText(filename: String, content: String, onDone: () -> Unit = {}) {
+    fun prepareSecretText(filename: String, content: String, onDone: () -> Unit = {}, onError: ((String) -> Unit)? = null) {
         viewModelScope.launch {
             runCatching {
                 transfers.createTempSecretTextFile(filename, content)
@@ -200,30 +304,40 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 addSendUris(listOf(uri), replace = true)
                 onDone()
             }.onFailure { err ->
-                _message.value = err.message ?: "Could not prepare secret text."
+                val msg = err.message ?: "Could not prepare secret text."
+                if (onError != null) onError(msg) else _message.value = msg
             }
         }
     }
 
     fun clearSendFiles() {
+        val uris = _sendFiles.value.map { it.uri }
+        if (uris.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) { transfers.cleanupSecretTempUris(uris) }
+        }
         _sendFiles.value = emptyList()
         _sendOutcome.value = null
         _showSendResultSheet.value = false
+        _sendResultFeedback.value = null
         _sendHandoff.value = null
+        _sendDraftResetToken.value += 1
     }
 
     fun dismissSendResult(resetForAnother: Boolean = true) {
         _showSendResultSheet.value = false
+        _sendResultFeedback.value = null
         if (resetForAnother) {
             _sendFiles.value = emptyList()
             _sendOutcome.value = null
             _sendHandoff.value = null
+            _sendDraftResetToken.value += 1
         }
     }
 
     fun removeRecentSend(fileId: String) {
-        vault.removeSend(fileId)
-        _message.value = "Removed from recent sends."
+        if (safeVaultWrite { vault.removeSend(fileId) }) {
+            _message.value = "Removed from recent sends."
+        }
     }
 
     fun startSend(
@@ -235,14 +349,20 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         note: String,
         wantDeleteLink: Boolean,
     ) {
+        if (_sendBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val uris = _sendFiles.value.map { it.uri }
         if (uris.isEmpty()) {
             _message.value = "Choose a file to send first."
             return
         }
         val state = vaultState.value
+        val scopedPlus = plusTokenFor(state.serverUrl)
         _sendBusy.value = true
         _sendOutcome.value = null
+        _sendResultFeedback.value = null
         _sendHandoff.value = null
         viewModelScope.launch {
             runCatching {
@@ -257,29 +377,31 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     preGeneratedAccessCode = preGeneratedAccessCode,
                     note = note,
                     wantDeleteLink = wantDeleteLink,
-                    plusToken = state.plusToken,
+                    plusToken = scopedPlus,
                 )
             }.onSuccess { outcome ->
                 _sendOutcome.value = outcome
                 _showSendResultSheet.value = true
-                if (vaultState.value.rememberRecentSends) {
-                    vault.addSend(
-                        VaultSendRecord(
-                            fileId = outcome.fileId,
-                            filename = outcome.filename,
-                            sizeBytes = outcome.sizeBytes,
-                            expiresAt = outcome.expiresAt,
-                            shareUrl = outcome.shareUrl,
-                            deleteUrl = outcome.deleteUrl,
-                            isProtected = outcome.protectionMode != ProtectionMode.LINK_ONLY,
-                            hasNote = outcome.hasNote,
-                            createdAtEpochMs = System.currentTimeMillis(),
-                        ),
-                    )
+                if (vaultState.value.rememberRecentSends && !vaultLoadFailed.value) {
+                    safeVaultWrite {
+                        vault.addSend(
+                            VaultSendRecord(
+                                fileId = outcome.fileId,
+                                filename = outcome.filename,
+                                sizeBytes = outcome.sizeBytes,
+                                expiresAt = outcome.expiresAt,
+                                shareUrl = outcome.shareUrl,
+                                deleteUrl = outcome.deleteUrl,
+                                isProtected = outcome.protectionMode != ProtectionMode.LINK_ONLY,
+                                hasNote = outcome.hasNote,
+                                createdAtEpochMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err !is CancellationException) {
-                    _message.value = err.message ?: "Send failed."
+                    _message.value = friendlyError(err, "Send failed.")
                 }
             }
             _sendBusy.value = false
@@ -287,15 +409,17 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createSendHandoff() {
+        if (_sendHandoffBusy.value) return
         val url = _sendOutcome.value?.shareUrl ?: return
         _sendHandoffBusy.value = true
+        _sendResultFeedback.value = null
         viewModelScope.launch {
             runCatching {
                 transfers.createHandoffCode(clientFor(), url)
             }.onSuccess { handoff ->
                 _sendHandoff.value = handoff
             }.onFailure { err ->
-                _message.value = err.message ?: "Could not create handoff code."
+                _sendResultFeedback.value = friendlyError(err, "Could not create handoff code.")
             }
             _sendHandoffBusy.value = false
         }
@@ -303,8 +427,13 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
 
     // --- Receive Drops ---
 
-    fun createReceiveDrop(label: String, expiryPreset: String) {
+    fun createReceiveDrop(label: String, expiryPreset: String, onSuccess: (() -> Unit)? = null) {
+        if (_receiveBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val state = vaultState.value
+        val scopedPlus = plusTokenFor(state.serverUrl)
         _receiveBusy.value = true
         viewModelScope.launch {
             runCatching {
@@ -313,14 +442,17 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     origin = state.serverUrl,
                     label = label,
                     expiryPreset = expiryPreset,
-                    plusToken = state.plusToken,
+                    plusToken = scopedPlus,
                 )
             }.onSuccess { entry ->
-                vault.addDrop(entry)
-                _message.value = "Drop created and saved in Keystore Vault."
+                val saved = safeVaultWrite { vault.addDrop(entry) }
+                if (saved) {
+                    _message.value = "Drop created and saved in Keystore Vault."
+                    onSuccess?.invoke()
+                }
             }.onFailure { err ->
                 if (err !is CancellationException) {
-                    _message.value = err.message ?: "Could not create receive drop."
+                    _message.value = friendlyError(err, "Could not create receive drop.")
                 }
             }
             _receiveBusy.value = false
@@ -328,29 +460,39 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun renameDrop(dropId: String, newLabel: String) {
-        vault.renameDrop(dropId, newLabel)
-        _ownerInbox.value = _ownerInbox.value?.let {
-            if (it.dropId == dropId) it.copy(label = newLabel.trim().ifEmpty { "Drop ${dropId.take(6)}" }) else it
+        if (safeVaultWrite { vault.renameDrop(dropId, newLabel) }) {
+            _ownerInbox.value = _ownerInbox.value?.let {
+                if (it.dropId == dropId) it.copy(label = newLabel.trim().ifEmpty { "Drop ${dropId.take(6)}" }) else it
+            }
+            _message.value = "Drop renamed."
         }
-        _message.value = "Drop renamed."
     }
 
     fun createDropHandoff(drop: VaultDropEntry) {
+        if (_dropHandoffBusyId.value == drop.dropId) return
+        _dropHandoffBusyId.value = drop.dropId
         viewModelScope.launch {
             runCatching {
                 transfers.createHandoffCode(clientFor(drop.origin), drop.dropUrl)
             }.onSuccess { handoff ->
                 _dropHandoff.value = drop.dropId to handoff
             }.onFailure { err ->
-                _message.value = err.message ?: "Could not create handoff code."
+                _message.value = friendlyError(err, "Could not create handoff code.")
+            }
+            if (_dropHandoffBusyId.value == drop.dropId) {
+                _dropHandoffBusyId.value = null
             }
         }
     }
 
     fun removeDropFromVault(dropId: String) {
-        vault.removeDrop(dropId)
-        if (_ownerInbox.value?.dropId == dropId) _ownerInbox.value = null
-        _message.value = "Drop removed from vault."
+        if (safeVaultWrite { vault.removeDrop(dropId) }) {
+            if (_ownerInbox.value?.dropId == dropId) {
+                clearOwnerInboxKeys(_ownerInbox.value)
+                _ownerInbox.value = null
+            }
+            _message.value = "Drop removed from vault."
+        }
     }
 
     fun openVaultDropInbox(drop: VaultDropEntry) {
@@ -363,6 +505,17 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun refreshOwnerInbox() {
+        val current = _ownerInbox.value ?: return
+        openOwnerInbox(
+            origin = current.origin,
+            dropId = current.dropId,
+            label = current.label,
+            privateKeyFragment = current.privateKeyFragment,
+            savedToVault = current.savedToVault,
+        )
+    }
+
     private fun openOwnerInbox(
         origin: String,
         dropId: String,
@@ -370,6 +523,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         privateKeyFragment: String,
         savedToVault: Boolean,
     ) {
+        loadJob?.cancel()
+        _externalDrop.value = null
+        clearOwnerInboxKeys(_ownerInbox.value)
         val keyExchange = if (privateKeyFragment.startsWith("xwing-v1.")) "xwing-v1" else "p256-v1"
         _ownerInbox.value = OpenOwnerInboxState(
             origin = origin,
@@ -381,16 +537,30 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             savedToVault = savedToVault,
         )
         _selectedTab.value = SealTab.RECEIVE
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 transfers.loadOwnerInbox(clientFor(origin), dropId, privateKeyFragment)
-            }.onSuccess { files ->
-                _ownerInbox.value = _ownerInbox.value?.copy(files = files, isLoading = false, error = null)
+            }.onSuccess { result ->
+                val cur = _ownerInbox.value
+                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                    _ownerInbox.value = cur.copy(
+                        files = result.files,
+                        failedCount = result.failedCount,
+                        isLoading = false,
+                        error = null,
+                    )
+                } else {
+                    result.files.forEach { it.clearKey() }
+                }
             }.onFailure { err ->
-                _ownerInbox.value = _ownerInbox.value?.copy(
-                    isLoading = false,
-                    error = err.message ?: "Could not load received files.",
-                )
+                if (err is CancellationException) return@onFailure
+                val cur = _ownerInbox.value
+                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                    _ownerInbox.value = cur.copy(
+                        isLoading = false,
+                        error = friendlyError(err, "Could not load received files."),
+                    )
+                }
             }
         }
     }
@@ -408,18 +578,26 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             expiryPreset = "external",
             createdAtEpochMs = System.currentTimeMillis(),
         )
-        vault.addDrop(entry)
-        _ownerInbox.value = inbox.copy(savedToVault = true)
-        _message.value = "Owner key saved to Keystore Vault."
+        if (safeVaultWrite { vault.addDrop(entry) }) {
+            _ownerInbox.value = inbox.copy(savedToVault = true)
+            _message.value = "Owner key saved to Keystore Vault."
+        }
     }
 
     fun closeOwnerInbox() {
+        loadJob?.cancel()
+        clearOwnerInboxKeys(_ownerInbox.value)
         _ownerInbox.value = null
     }
 
     fun downloadOwnerFile(file: DecryptedOwnerFile) {
+        if (_receiveBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val inbox = _ownerInbox.value ?: return
         _receiveBusy.value = true
+        _downloadingFileId.value = file.entry.receivedFileId
         viewModelScope.launch {
             runCatching {
                 transfers.downloadOwnerFile(clientFor(inbox.origin), inbox.dropId, file)
@@ -428,26 +606,37 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 _message.value = "Saved verified file: ${saved.filename}"
             }.onFailure { err ->
                 if (err !is CancellationException) {
-                    _message.value = err.message ?: "Download failed."
+                    _message.value = friendlyError(err, "Download failed.")
                 }
             }
+            _downloadingFileId.value = null
             _receiveBusy.value = false
         }
     }
 
     fun openExternalDrop(origin: String, dropId: String) {
+        loadJob?.cancel()
+        clearOwnerInboxKeys(_ownerInbox.value)
+        _ownerInbox.value = null
         _externalDrop.value = ExternalDropUploadState(origin = origin, dropId = dropId, isLoading = true)
         _selectedTab.value = SealTab.RECEIVE
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { clientFor(origin).getReceiveSession(dropId) }
             }.onSuccess { session ->
-                _externalDrop.value = _externalDrop.value?.copy(session = session, isLoading = false, error = null)
+                val cur = _externalDrop.value
+                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                    _externalDrop.value = cur.copy(session = session, isLoading = false, error = null)
+                }
             }.onFailure { err ->
-                _externalDrop.value = _externalDrop.value?.copy(
-                    isLoading = false,
-                    error = err.message ?: "Could not load drop.",
-                )
+                if (err is CancellationException) return@onFailure
+                val cur = _externalDrop.value
+                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                    _externalDrop.value = cur.copy(
+                        isLoading = false,
+                        error = friendlyError(err, "Could not load drop."),
+                    )
+                }
             }
         }
     }
@@ -455,10 +644,16 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     fun setExternalDropFiles(uris: List<Uri>) {
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) {
-                uris.map { uri ->
-                    val (name, size) = transfers.inspectFileName(uri)
-                    SelectedFileItem(uri, name, size)
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        val (name, size) = transfers.inspectFileName(uri)
+                        SelectedFileItem(uri, name, size)
+                    }.getOrNull()
                 }
+            }
+            if (items.isEmpty()) {
+                _message.value = "Could not access selected file(s)."
+                return@launch
             }
             _externalDrop.value = _externalDrop.value?.copy(files = items, uploadedFilename = null, error = null)
         }
@@ -469,11 +664,16 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun uploadExternalDrop() {
+        if (_receiveBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val current = _externalDrop.value ?: return
         if (current.files.isEmpty()) {
             _message.value = "Choose a file to upload into this drop."
             return
         }
+        val scopedPlus = plusTokenFor(current.origin)
         _receiveBusy.value = true
         viewModelScope.launch {
             runCatching {
@@ -482,12 +682,13 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                     dropId = current.dropId,
                     uris = current.files.map { it.uri },
                     note = current.note,
-                    plusToken = vaultState.value.plusToken,
+                    plusToken = scopedPlus,
                 )
             }.onSuccess { filename ->
                 _externalDrop.value = _externalDrop.value?.copy(
                     uploadedFilename = filename,
                     files = emptyList(),
+                    note = "",
                     error = null,
                 )
                 _message.value = "Uploaded encrypted file to drop."
@@ -498,8 +699,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure { err ->
                 if (err !is CancellationException) {
-                    _externalDrop.value = _externalDrop.value?.copy(error = err.message)
-                    _message.value = err.message ?: "Upload failed."
+                    val msg = friendlyError(err, "Upload failed.")
+                    _externalDrop.value = _externalDrop.value?.copy(error = msg)
+                    _message.value = msg
                 }
             }
             _receiveBusy.value = false
@@ -507,6 +709,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeExternalDrop() {
+        loadJob?.cancel()
         _externalDrop.value = null
     }
 
@@ -517,30 +720,33 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetOpenState() {
+        loadJob?.cancel()
         _pendingSecretLink.value = null
+        _openPreview.value?.clearKey()
         _openPreview.value = null
         _deleteState.value = null
     }
 
-    fun handleIncomingUrlOrCode(raw: String) {
+    fun handleIncomingUrlOrCode(raw: String, allowHandoff: Boolean = true) {
         val input = raw.trim()
         if (input.isEmpty()) return
         _openInput.value = input
         resetOpenState()
 
-        val handoff = HandoffCrypto.parseHandoffCode(input)
+        val handoff = if (allowHandoff) HandoffCrypto.parseHandoffCode(input) else null
         if (handoff != null) {
             _selectedTab.value = SealTab.OPEN
             _openBusy.value = true
-            viewModelScope.launch {
+            loadJob = viewModelScope.launch {
                 runCatching {
                     transfers.resolveHandoffCode(clientFor(), input)
                 }.onSuccess { resolvedUrl ->
                     _openBusy.value = false
-                    handleIncomingUrlOrCode(resolvedUrl)
+                    handleIncomingUrlOrCode(resolvedUrl, allowHandoff = false)
                 }.onFailure { err ->
+                    if (err is CancellationException) return@onFailure
                     _openBusy.value = false
-                    _message.value = err.message ?: "Invalid or expired handoff code."
+                    _message.value = friendlyError(err, "Invalid or expired handoff code.")
                 }
             }
             return
@@ -583,7 +789,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun unlockPendingSend(secret: String) {
+    fun unlockPendingSend(secret: String, onSuccess: (() -> Unit)? = null) {
         val link = _pendingSecretLink.value ?: return
         val wrapped = link.wrappedKey ?: return
         val salt = link.salt ?: return
@@ -600,6 +806,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             keyResult.onSuccess { key ->
+                onSuccess?.invoke()
                 loadSendPreview(link, key)
             }.onFailure {
                 _openBusy.value = false
@@ -609,17 +816,20 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadSendPreview(link: SealDropLink.Send, fileKey: ByteArray) {
+        loadJob?.cancel()
         _openBusy.value = true
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 val metaResp = withContext(Dispatchers.IO) {
                     clientFor(link.origin).getSendMetadata(link.fileId)
                 }
-                val decryptedMeta = CryptoEngine.decryptMetadata(
-                    Base64Url.decode(metaResp.encryptedMetadata),
-                    fileKey,
-                    Base64Url.decode(metaResp.metadataIv),
-                )
+                val decryptedMeta = withContext(Dispatchers.Default) {
+                    CryptoEngine.decryptMetadata(
+                        Base64Url.decode(metaResp.encryptedMetadata),
+                        fileKey,
+                        Base64Url.decode(metaResp.metadataIv),
+                    )
+                }
                 OpenSendPreview(
                     link = link,
                     metadata = decryptedMeta,
@@ -630,15 +840,23 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess { preview ->
                 _pendingSecretLink.value = null
+                _openPreview.value?.clearKey()
                 _openPreview.value = preview
             }.onFailure { err ->
-                _message.value = err.message ?: "Could not load file metadata."
+                fileKey.fill(0)
+                if (err !is CancellationException) {
+                    _message.value = friendlyError(err, "Could not load file metadata.")
+                }
             }
             _openBusy.value = false
         }
     }
 
     fun downloadPreviewFile() {
+        if (_openBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val preview = _openPreview.value ?: return
         _openBusy.value = true
         viewModelScope.launch {
@@ -653,9 +871,15 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { saved ->
                 _lastDownload.value = saved
                 _message.value = "Saved verified file: ${saved.filename}"
+                if (preview.remainingDownloads <= 1) {
+                    preview.clearKey()
+                    _openPreview.value = null
+                } else {
+                    _openPreview.value = preview.copy(remainingDownloads = preview.remainingDownloads - 1)
+                }
             }.onFailure { err ->
                 if (err !is CancellationException) {
-                    _message.value = err.message ?: "Download failed."
+                    _message.value = friendlyError(err, "Download failed.")
                 }
             }
             _openBusy.value = false
@@ -667,8 +891,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun loadDeleteStatus(link: SealDropLink.Delete) {
+        loadJob?.cancel()
         _deleteState.value = DeleteLinkState(link = link, isLoading = true)
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     clientFor(link.origin).getSendStatus(link.fileId, link.deleteToken)
@@ -676,7 +901,12 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { status ->
                 _deleteState.value = DeleteLinkState(link = link, status = status)
             }.onFailure { err ->
-                _deleteState.value = DeleteLinkState(link = link, error = err.message ?: "Could not check status.")
+                if (err !is CancellationException) {
+                    _deleteState.value = DeleteLinkState(
+                        link = link,
+                        error = friendlyError(err, "Could not check status."),
+                    )
+                }
             }
         }
     }
@@ -691,10 +921,15 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onSuccess {
                 _deleteState.value = current.copy(isLoading = false, deleted = true)
-                vault.removeSend(current.link.fileId)
+                if (!vaultLoadFailed.value) {
+                    runCatching { vault.removeSend(current.link.fileId) }
+                }
                 _message.value = "File deleted and link revoked."
             }.onFailure { err ->
-                _deleteState.value = current.copy(isLoading = false, error = err.message ?: "Delete failed.")
+                _deleteState.value = current.copy(
+                    isLoading = false,
+                    error = friendlyError(err, "Delete failed."),
+                )
             }
         }
     }
@@ -704,58 +939,80 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     fun saveServerUrl(raw: String) {
         ServerUrlValidator.normalize(raw)
             .onSuccess { normalized ->
-                vault.updateServerUrl(normalized)
-                _plusStatus.value = null
-                _message.value = "Server updated to $normalized."
+                if (safeVaultWrite { vault.updateServerUrl(normalized) }) {
+                    _plusStatus.value = null
+                    _settingsFeedback.value = "Server updated to $normalized."
+                }
             }
             .onFailure { err ->
-                _message.value = err.message ?: "Invalid server URL."
+                _settingsFeedback.value = err.message ?: "Invalid server URL."
             }
     }
 
-    fun verifyAndSavePlusToken(rawToken: String) {
+    fun verifyAndSavePlusToken(rawToken: String, onSuccess: (() -> Unit)? = null) {
         val token = rawToken.trim()
         if (token.isEmpty()) {
-            _message.value = "Paste your sdp_v1 Plus token first."
+            _settingsFeedback.value = "Paste your sdp_v1 Plus token first."
             return
         }
+        val origin = vaultState.value.serverUrl
         _settingsBusy.value = true
+        _settingsFeedback.value = null
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { clientFor().getPlusStatus(token) }
+                withContext(Dispatchers.IO) { clientFor(origin).getPlusStatus(token) }
             }.onSuccess { status ->
                 _plusStatus.value = status
                 if (status.active) {
-                    vault.updatePlusToken(token)
-                    _message.value = "SealDrop Plus verified and stored in Keystore."
+                    if (safeVaultWrite { vault.updatePlusToken(token, origin) }) {
+                        _settingsFeedback.value = "SealDrop Plus verified and stored in Keystore."
+                        onSuccess?.invoke()
+                    }
                 } else {
-                    _message.value = "Token is not active."
+                    val reasonSuffix = status.reason?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    _settingsFeedback.value = "Token is not active$reasonSuffix."
                 }
             }.onFailure { err ->
-                _message.value = err.message ?: "Could not verify Plus token."
+                _settingsFeedback.value = friendlyError(err, "Could not verify Plus token.")
             }
             _settingsBusy.value = false
         }
     }
 
     fun clearPlusToken() {
-        vault.updatePlusToken(null)
-        _plusStatus.value = null
-        _message.value = "Plus token removed."
+        if (safeVaultWrite { vault.updatePlusToken(null) }) {
+            _plusStatus.value = null
+            _settingsFeedback.value = "Plus token removed."
+        }
     }
 
     fun setFlagSecure(enabled: Boolean) {
-        vault.updateFlagSecure(enabled)
+        safeVaultWrite { vault.updateFlagSecure(enabled) }
     }
 
     fun setRememberRecentSends(enabled: Boolean) {
-        vault.updateRememberRecentSends(enabled)
+        safeVaultWrite { vault.updateRememberRecentSends(enabled) }
     }
 
     fun wipeVault() {
+        val secretUris = _sendFiles.value.map { it.uri }
+        if (secretUris.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) { transfers.cleanupSecretTempUris(secretUris) }
+        }
+        clearOwnerInboxKeys(_ownerInbox.value)
+        _openPreview.value?.clearKey()
         vault.wipeAll()
         _plusStatus.value = null
         _ownerInbox.value = null
+        _openPreview.value = null
+        _settingsFeedback.value = "Encrypted vault wiped."
         _message.value = "Encrypted vault wiped."
+    }
+
+    override fun onCleared() {
+        loadJob?.cancel()
+        clearOwnerInboxKeys(_ownerInbox.value)
+        _openPreview.value?.clearKey()
+        super.onCleared()
     }
 }

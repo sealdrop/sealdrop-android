@@ -28,6 +28,9 @@ jobs:
       - name: Test, lint, and assemble APKs
         run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --no-daemon
 
+      - name: Verify DEX API levels (minSdk 26)
+        run: python3 scripts/check-api-levels.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
         with:

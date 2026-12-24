@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -52,6 +55,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
@@ -85,15 +90,15 @@ fun OpenScreen(
     val lastDownload by viewModel.lastDownload.collectAsState()
     val deleteState by viewModel.deleteState.collectAsState()
 
-    var secret by remember { mutableStateOf("") }
-    var showSecret by remember { mutableStateOf(false) }
+    var secret by remember(pendingSecret) { mutableStateOf("") }
+    var showSecret by remember(pendingSecret) { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var confirmRevoke by remember { mutableStateOf(false) }
 
     val parsedLink = remember(input) { SealDropLinks.parse(input) }
     val parsedHandoff = remember(input) { HandoffCrypto.parseHandoffCode(input) }
     val strippedLen = remember(input) {
-        input.uppercase().replace(" ", "").replace("-", "").length
+        input.replace(Regex("[\\s-]"), "").length
     }
     val looksLikeUrl = input.trim().startsWith("http://") || input.trim().startsWith("https://")
     val buttonTitle = when {
@@ -107,18 +112,24 @@ fun OpenScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SealScreenHeader(
             title = stringResource(R.string.tab_open),
-            subtitle = "Paste a SealDrop link, enter a handoff code, or scan a QR code.",
+            subtitle = stringResource(R.string.open_subtitle),
             onSettingsClick = viewModel::openSettings,
         )
 
         lastDownload?.let { dl ->
-            SavedDownloadCard(download = dl, context = context, onDismiss = viewModel::dismissLastDownload)
+            SavedDownloadCard(
+                download = dl,
+                context = context,
+                onDismiss = viewModel::dismissLastDownload,
+                onMessage = viewModel::showMessage,
+            )
         }
 
         // Focused glowing link / handoff input card matching iOS HandoffView
@@ -130,6 +141,18 @@ fun OpenScreen(
                 leadingIcon = Icons.Rounded.Keyboard,
                 tint = SealColors.Indigo,
                 monospace = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = {
+                        if (parsedLink != null || parsedHandoff != null) {
+                            viewModel.handleIncomingUrlOrCode(input)
+                        }
+                    },
+                ),
                 trailingContent = {
                     if (input.isEmpty()) {
                         Row(
@@ -150,7 +173,7 @@ fun OpenScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = SealColors.Accent, modifier = Modifier.size(13.dp))
-                            Text("Paste", color = SealColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.action_paste), color = SealColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
                         Icon(
@@ -176,7 +199,8 @@ fun OpenScreen(
                     parsedLink is SealDropLink.Delete -> Triple(Icons.Rounded.CheckCircle, "Revoke link — ready to inspect", SealColors.Success)
                     parsedHandoff != null -> Triple(Icons.Rounded.CheckCircle, "Valid handoff code — ready to open", SealColors.Success)
                     looksLikeUrl -> Triple(Icons.Rounded.Link, "Paste a SealDrop /s/ or /r/ link (with #key= for downloads)", SealColors.WarningAmber)
-                    else -> Triple(Icons.Rounded.Tag, "${minOf(strippedLen, 15)} / 15 characters", SealColors.TextTertiary)
+                    strippedLen >= 15 -> Triple(Icons.Rounded.Link, "Invalid handoff code format", SealColors.WarningAmber)
+                    else -> Triple(Icons.Rounded.Tag, "$strippedLen / 15 characters", SealColors.TextTertiary)
                 }
                 Row(
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -206,7 +230,7 @@ fun OpenScreen(
             ) {
                 GlassIconBadge(Icons.Rounded.QrCodeScanner, tint = SealColors.Cyan, size = 40.dp)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Scan QR code", color = SealColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.action_scan_qr), color = SealColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("Scan a SealDrop link or handoff QR code", color = SealColors.TextTertiary, fontSize = 12.sp)
                 }
                 Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = SealColors.TextTertiary)
@@ -236,6 +260,11 @@ fun OpenScreen(
                     tint = SealColors.WarningAmber,
                     monospace = true,
                     masked = !link.isAccessCode && !showSecret,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (link.isAccessCode || showSecret) KeyboardType.Ascii else KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
                     trailingContent = if (!link.isAccessCode) {
                         {
                             Icon(
@@ -253,8 +282,9 @@ fun OpenScreen(
                     enabled = secret.isNotBlank(),
                     loading = busy,
                     onClick = {
-                        viewModel.unlockPendingSend(secret)
-                        secret = ""
+                        viewModel.unlockPendingSend(secret) {
+                            secret = ""
+                        }
                     },
                 )
             }

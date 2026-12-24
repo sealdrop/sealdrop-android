@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
@@ -38,11 +41,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.sealdrop.app.BuildConfig
+import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.GlassIconBadge
@@ -59,7 +66,9 @@ import io.sealdrop.core.api.SealDropClient
 @Composable
 fun SettingsModalSheet(viewModel: SealDropViewModel) {
     val vaultState by viewModel.vaultState.collectAsState()
+    val vaultLoadFailed by viewModel.vaultLoadFailed.collectAsState()
     val plusStatus by viewModel.plusStatus.collectAsState()
+    val feedback by viewModel.settingsFeedback.collectAsState()
     val busy by viewModel.settingsBusy.collectAsState()
 
     var serverDraft by remember(vaultState.serverUrl) { mutableStateOf(vaultState.serverUrl) }
@@ -76,6 +85,8 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -85,10 +96,26 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.tab_settings), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 TextButton(onClick = viewModel::closeSettings) {
-                    Text("Done", color = SealColors.Accent, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(stringResource(R.string.action_close), color = SealColors.Accent, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 }
+            }
+
+            if (vaultLoadFailed) {
+                SealStatusBanner(
+                    icon = Icons.Rounded.DeleteForever,
+                    text = "Encrypted vault could not be unlocked. Existing data was preserved — wipe vault below only if you want to reset.",
+                    tint = SealColors.ErrorRed,
+                )
+            }
+
+            feedback?.let { msg ->
+                SealStatusBanner(
+                    icon = Icons.Rounded.Security,
+                    text = msg,
+                    tint = SealColors.Cyan,
+                )
             }
 
             // SealDrop Plus section
@@ -129,18 +156,24 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                 SealGlassTextField(
                     value = tokenDraft,
                     onValueChange = { tokenDraft = it },
-                    placeholder = "sdp_v1_…",
+                    placeholder = "sdp_v1.…",
                     tint = SealColors.Cyan,
                     monospace = true,
                     masked = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
                 )
                 GlowPrimaryButton(
                     text = "Verify & save token",
                     loading = busy,
                     enabled = tokenDraft.isNotBlank(),
                     onClick = {
-                        viewModel.verifyAndSavePlusToken(tokenDraft)
-                        tokenDraft = ""
+                        viewModel.verifyAndSavePlusToken(tokenDraft) {
+                            tokenDraft = ""
+                        }
                     },
                 )
                 if (!vaultState.plusToken.isNullOrBlank()) {
@@ -229,6 +262,11 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                     onValueChange = { serverDraft = it },
                     placeholder = "https://sealdrop.io",
                     monospace = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(

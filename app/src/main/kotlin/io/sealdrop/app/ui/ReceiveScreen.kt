@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Smartphone
@@ -44,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,9 +102,11 @@ fun ReceiveScreen(
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
     val vaultState by viewModel.vaultState.collectAsState()
     val busy by viewModel.receiveBusy.collectAsState()
+    val downloadingFileId by viewModel.downloadingFileId.collectAsState()
     val ownerInbox by viewModel.ownerInbox.collectAsState()
     val externalDrop by viewModel.externalDrop.collectAsState()
     val dropHandoff by viewModel.dropHandoff.collectAsState()
+    val dropHandoffBusyId by viewModel.dropHandoffBusyId.collectAsState()
     val lastDownload by viewModel.lastDownload.collectAsState()
 
     var label by remember { mutableStateOf("") }
@@ -120,18 +125,24 @@ fun ReceiveScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SealScreenHeader(
             title = stringResource(R.string.tab_receive),
-            subtitle = "Post-quantum encrypted. Only your key can open files.",
+            subtitle = stringResource(R.string.receive_subtitle),
             onSettingsClick = viewModel::openSettings,
         )
 
         lastDownload?.let { dl ->
-            SavedDownloadCard(download = dl, context = context, onDismiss = viewModel::dismissLastDownload)
+            SavedDownloadCard(
+                download = dl,
+                context = context,
+                onDismiss = viewModel::dismissLastDownload,
+                onMessage = viewModel::showMessage,
+            )
         }
 
         // Mode 1: Uploading into an external /r/<dropId> drop
@@ -183,7 +194,10 @@ fun ReceiveScreen(
                                     .clip(RoundedCornerShape(15.dp))
                                     .background(Color.White.copy(alpha = 0.06f))
                                     .border(1.dp, SealColors.Cyan.copy(alpha = 0.30f), RoundedCornerShape(15.dp))
-                                    .clickable { externalPicker.launch(arrayOf("*/*")) }
+                                    .clickable(enabled = !busy) {
+                                        runCatching { externalPicker.launch(arrayOf("*/*")) }
+                                            .onFailure { viewModel.showMessage("No file picker available on this device.") }
+                                    }
                                     .padding(vertical = 13.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -245,6 +259,16 @@ fun ReceiveScreen(
                         Text("Owner inbox · ${Formatters.shortId(inbox.dropId)}", color = SealColors.TextSecondary, fontSize = 12.sp)
                     }
                     SealChip(inbox.keyExchange, tint = SealColors.Cyan)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .clickable(enabled = !inbox.isLoading, onClick = viewModel::refreshOwnerInbox),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = SealColors.TextPrimary, modifier = Modifier.size(17.dp))
+                    }
                 }
                 if (!inbox.savedToVault) {
                     Row(
@@ -272,40 +296,52 @@ fun ReceiveScreen(
                         color = SealColors.TextSecondary,
                         fontSize = 13.sp,
                     )
-                    else -> inbox.files.forEach { file ->
-                        SealCard(contentPadding = 14.dp, borderColor = SealColors.BorderSubtle) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                FileTypeBadge(filename = file.metadata.filename, size = 42.dp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        file.metadata.filename,
-                                        color = SealColors.TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        Formatters.formatBytes(file.metadata.sizeBytes),
-                                        color = SealColors.TextSecondary,
-                                        fontSize = 12.sp,
+                    else -> {
+                        if (inbox.failedCount > 0) {
+                            SealStatusBanner(
+                                Icons.Rounded.Inbox,
+                                "${inbox.failedCount} unreadable file(s) skipped.",
+                                SealColors.WarningAmber,
+                            )
+                        }
+                        inbox.files.forEach { file ->
+                            key(file.entry.receivedFileId) {
+                                SealCard(contentPadding = 14.dp, borderColor = SealColors.BorderSubtle) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        FileTypeBadge(filename = file.metadata.filename, size = 42.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                file.metadata.filename,
+                                                color = SealColors.TextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                Formatters.formatBytes(file.metadata.sizeBytes),
+                                                color = SealColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                    file.metadata.note?.let { n ->
+                                        Text(n, color = SealColors.Cyan, fontSize = 13.sp)
+                                    }
+                                    GlowPrimaryButton(
+                                        text = "Decrypt & save",
+                                        icon = Icons.Rounded.Download,
+                                        enabled = !busy,
+                                        loading = downloadingFileId == file.entry.receivedFileId,
+                                        onClick = {
+                                            onRequestNotifications()
+                                            viewModel.downloadOwnerFile(file)
+                                        },
                                     )
                                 }
                             }
-                            file.metadata.note?.let { n ->
-                                Text(n, color = SealColors.Cyan, fontSize = 13.sp)
-                            }
-                            GlowPrimaryButton(
-                                text = "Decrypt & save",
-                                icon = Icons.Rounded.Download,
-                                loading = busy,
-                                onClick = {
-                                    onRequestNotifications()
-                                    viewModel.downloadOwnerFile(file)
-                                },
-                            )
                         }
                     }
                 }
@@ -348,8 +384,9 @@ fun ReceiveScreen(
             loading = busy,
             onClick = {
                 onRequestNotifications()
-                viewModel.createReceiveDrop(label, expiryPreset)
-                label = ""
+                viewModel.createReceiveDrop(label, expiryPreset) {
+                    label = ""
+                }
             },
         )
 
@@ -376,6 +413,7 @@ fun ReceiveScreen(
             }
 
             vaultState.drops.forEach { drop ->
+                key(drop.dropId) {
                 var menuOpen by remember(drop.dropId) { mutableStateOf(false) }
                 SealCard(tint = SealColors.Cyan, contentPadding = 15.dp) {
                     Row(
@@ -433,10 +471,11 @@ fun ReceiveScreen(
                         }
                     }
 
-                    if (dropHandoff?.first == drop.dropId) {
+                    val activeHandoff = dropHandoff?.takeIf { it.first == drop.dropId }?.second
+                    if (activeHandoff != null) {
                         LinkCard(
                             title = "10-min handoff code",
-                            link = dropHandoff!!.second.code,
+                            link = activeHandoff.code,
                             icon = Icons.Rounded.Smartphone,
                             tint = SealColors.Cyan,
                             context = context,
@@ -479,9 +518,14 @@ fun ReceiveScreen(
                             icon = Icons.Rounded.Smartphone,
                             tint = SealColors.Indigo,
                             contentDescription = "Create handoff code",
-                            onClick = { viewModel.createDropHandoff(drop) },
+                            onClick = {
+                                if (dropHandoffBusyId != drop.dropId) {
+                                    viewModel.createDropHandoff(drop)
+                                }
+                            },
                         )
                     }
+                }
                 }
             }
         } else {

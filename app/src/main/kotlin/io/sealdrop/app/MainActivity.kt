@@ -66,6 +66,8 @@ import io.sealdrop.app.ui.SendResultModalSheet
 import io.sealdrop.app.ui.SendScreen
 import io.sealdrop.app.ui.SettingsModalSheet
 import io.sealdrop.app.ui.TransferProgressModalSheet
+import io.sealdrop.core.crypto.HandoffCrypto
+import io.sealdrop.core.crypto.SealDropLinks
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SealDropViewModel by viewModels()
@@ -80,7 +82,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val vaultState by viewModel.vaultState.collectAsState()
@@ -158,9 +162,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (showResultSheet && sendOutcome != null) {
+                    val outcome = sendOutcome
+                    if (showResultSheet && outcome != null) {
                         SendResultModalSheet(
-                            outcome = sendOutcome!!,
+                            outcome = outcome,
                             viewModel = viewModel,
                         )
                     }
@@ -185,17 +190,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isSafeExternalUri(uri: Uri): Boolean =
+        uri.scheme == "content" && uri.authority != "$packageName.fileprovider"
+
+    private fun clipDataUris(intent: Intent): List<Uri> {
+        val clip = intent.clipData ?: return emptyList()
+        return buildList {
+            for (i in 0 until clip.itemCount) {
+                val uri = clip.getItemAt(i)?.uri ?: continue
+                if (isSafeExternalUri(uri)) add(uri)
+            }
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
             Intent.ACTION_SEND -> {
-                val uri = getStreamExtra(intent)
-                if (uri != null) {
-                    viewModel.addSendUris(listOf(uri), replace = true)
+                val streamUri = getStreamExtra(intent)?.takeIf(::isSafeExternalUri)
+                val uris = if (streamUri != null) listOf(streamUri) else clipDataUris(intent)
+                if (uris.isNotEmpty()) {
+                    viewModel.addSendUris(uris, replace = true)
+                } else {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                    if (sharedText.isNotEmpty()) {
+                        if (SealDropLinks.parse(sharedText) != null || HandoffCrypto.parseHandoffCode(sharedText) != null) {
+                            viewModel.handleIncomingUrlOrCode(sharedText)
+                        } else {
+                            viewModel.prepareSecretText("shared-note.txt", sharedText)
+                        }
+                    }
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = getStreamExtrasList(intent)
+                val extraUris = getStreamExtrasList(intent).filter(::isSafeExternalUri)
+                val uris = extraUris.ifEmpty { clipDataUris(intent) }
                 if (uris.isNotEmpty()) {
                     viewModel.addSendUris(uris, replace = true)
                 }

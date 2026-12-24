@@ -14,6 +14,7 @@ import io.sealdrop.core.api.CreateOpenLinkRequest
 import io.sealdrop.core.api.OwnerFileEntry
 import io.sealdrop.core.api.ReceiveFileInitRequest
 import io.sealdrop.core.api.ReceiveInitRequest
+import io.sealdrop.core.api.SealDropApiException
 import io.sealdrop.core.api.SealDropClient
 import io.sealdrop.core.api.SendInitRequest
 import io.sealdrop.core.crypto.Base64Url
@@ -30,18 +31,28 @@ import io.sealdrop.core.crypto.StreamingCrypto
 import io.sealdrop.core.crypto.UploadPlan
 import io.sealdrop.core.crypto.XWingCrypto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -94,6 +105,30 @@ data class DecryptedOwnerFile(
     val entry: OwnerFileEntry,
     val fileKey: ByteArray,
     val metadata: FileMetadata,
+) {
+    fun clearKey() {
+        fileKey.fill(0)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DecryptedOwnerFile) return false
+        return entry == other.entry &&
+            fileKey.contentEquals(other.fileKey) &&
+            metadata == other.metadata
+    }
+
+    override fun hashCode(): Int {
+        var result = entry.hashCode()
+        result = 31 * result + fileKey.contentHashCode()
+        result = 31 * result + metadata.hashCode()
+        return result
+    }
+}
+
+data class OwnerInboxResult(
+    val files: List<DecryptedOwnerFile>,
+    val failedCount: Int,
 )
 
 data class PreparedSendFile(
@@ -105,27 +140,36 @@ data class PreparedSendFile(
 )
 
 class TransferManager(private val appContext: Context) {
+    private val transferScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val transferMutex = Mutex()
+
     private val _activeTransfer = MutableStateFlow<TransferProgress?>(null)
     val activeTransfer: StateFlow<TransferProgress?> = _activeTransfer.asStateFlow()
 
     @Volatile
     private var currentJob: Job? = null
 
+    @Volatile
+    private var activeClient: SealDropClient? = null
+
     fun cancelCurrentTransfer() {
+        activeClient?.cancelAll()
         currentJob?.cancel()
-        currentJob = null
-        _activeTransfer.value = null
     }
 
     private suspend fun <T> runTracked(
+        client: SealDropClient,
         title: String,
         initialStage: String,
         direction: TransferDirection = TransferDirection.UPLOAD,
         bytesTotal: Long = 0L,
         block: suspend (startedAtMs: Long) -> T,
     ): T {
+        if (!transferMutex.tryLock()) {
+            throw IllegalStateException("Another transfer is already in progress.")
+        }
         val startedAtMs = System.currentTimeMillis()
-        currentJob = currentCoroutineContext()[Job]
+        activeClient = client
         _activeTransfer.value = TransferProgress(
             title = title,
             stage = initialStage,
@@ -136,14 +180,24 @@ class TransferManager(private val appContext: Context) {
             bytesTotal = bytesTotal,
         )
         TransferForegroundService.start(appContext)
-        return try {
-            block(startedAtMs)
-        } catch (err: CancellationException) {
-            throw err
-        } finally {
-            currentJob = null
-            _activeTransfer.value = null
+        val deferred = transferScope.async(start = CoroutineStart.LAZY) {
+            try {
+                block(startedAtMs)
+            } finally {
+                val myJob = currentCoroutineContext()[Job]
+                if (currentJob === myJob) {
+                    currentJob = null
+                    activeClient = null
+                    _activeTransfer.value = null
+                }
+                if (transferMutex.isLocked) {
+                    runCatching { transferMutex.unlock() }
+                }
+            }
         }
+        currentJob = deferred
+        deferred.start()
+        return deferred.await()
     }
 
     private fun updateProgress(
@@ -170,21 +224,78 @@ class TransferManager(private val appContext: Context) {
         )
     }
 
+    private fun secretTempRoot(): File = File(appContext.cacheDir, SECRET_TMP_DIR)
+
+    fun isInternalSecretTempFile(uri: Uri): File? {
+        if (uri.scheme != "file") return null
+        val path = uri.path ?: return null
+        return runCatching {
+            val rootCanonical = secretTempRoot().canonicalPath + File.separator
+            val candidate = File(path).canonicalFile
+            if (candidate.path.startsWith(rootCanonical) && candidate.isFile) candidate else null
+        }.getOrNull()
+    }
+
+    fun cleanupSecretTempUris(uris: Collection<Uri>) {
+        uris.forEach { uri ->
+            val file = isInternalSecretTempFile(uri) ?: return@forEach
+            runCatching {
+                if (file.length() in 1L..MAX_WIPE_BYTES) {
+                    FileOutputStream(file).use { out ->
+                        out.write(ByteArray(file.length().toInt()))
+                        out.fd.sync()
+                    }
+                }
+            }
+            val parent = file.parentFile
+            runCatching { file.delete() }
+            if (parent != null && parent.canonicalPath != secretTempRoot().canonicalPath) {
+                runCatching {
+                    if (parent.list()?.isEmpty() == true) parent.delete()
+                }
+            }
+        }
+    }
+
+    fun cleanupStaleCacheFiles() {
+        runCatching {
+            val secretDir = secretTempRoot()
+            if (secretDir.exists()) secretDir.deleteRecursively()
+        }
+        runCatching {
+            appContext.cacheDir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val name = file.name
+                val stale = (name.startsWith("part_") && name.endsWith(".enc")) ||
+                    (name.startsWith("rdrop_") && name.endsWith(".enc")) ||
+                    (name.startsWith("sealdrop_bundle_") && name.endsWith(".zip")) ||
+                    (name.startsWith("dl_") && name.endsWith(".part")) ||
+                    (name.startsWith("owner_") && name.endsWith(".part"))
+                if (stale) file.delete()
+            }
+        }
+    }
+
     fun inspectFileName(uri: Uri): Pair<String, Long> {
+        isInternalSecretTempFile(uri)?.let { file ->
+            return file.name to file.length()
+        }
         var name = "file"
         var size = -1L
-        appContext.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
             }
         }
         return name to size
@@ -195,10 +306,41 @@ class TransferManager(private val appContext: Context) {
         require(cleaned.isNotEmpty()) { "Enter some text to encrypt." }
         val base = rawFilename.trim().ifEmpty { "secret-note.txt" }
         val withExt = if ('.' in base) base else "$base.txt"
-        val dir = File(appContext.cacheDir, "downloads").apply { mkdirs() }
+        val dir = File(secretTempRoot(), UUID.randomUUID().toString()).apply { mkdirs() }
         val file = File(dir, sanitizeFilename(withExt))
         file.writeText(content, Charsets.UTF_8)
-        FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+        Uri.fromFile(file)
+    }
+
+    private fun openUriStream(uri: Uri): InputStream? {
+        isInternalSecretTempFile(uri)?.let { return FileInputStream(it) }
+        return appContext.contentResolver.openInputStream(uri)
+    }
+
+    private fun ensureSufficientCacheSpace(requiredBytes: Long) {
+        val usable = appContext.cacheDir.usableSpace
+        if (usable > 0L && requiredBytes > 0L && usable < requiredBytes + STORAGE_HEADROOM_BYTES) {
+            throw IllegalStateException("Not enough free storage space for this file.")
+        }
+    }
+
+    private suspend fun retryPartUpload(block: () -> Unit) {
+        var attempt = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                block()
+                return
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: IOException) {
+                if (++attempt >= MAX_UPLOAD_RETRIES) throw err
+                delay(1_000L * attempt)
+            } catch (err: SealDropApiException) {
+                if (err.statusCode !in 500..599 || ++attempt >= MAX_UPLOAD_RETRIES) throw err
+                delay(1_000L * attempt)
+            }
+        }
     }
 
     private suspend fun prepareInput(
@@ -210,13 +352,17 @@ class TransferManager(private val appContext: Context) {
         if (uris.size == 1) {
             val uri = uris.first()
             val (name, reportedSize) = inspectFileName(uri)
-            val mime = appContext.contentResolver.getType(uri) ?: "application/octet-stream"
+            val mime = if (isInternalSecretTempFile(uri) != null) {
+                "text/plain"
+            } else {
+                appContext.contentResolver.getType(uri) ?: "application/octet-stream"
+            }
             val exactSize = if (reportedSize > 0L) {
                 reportedSize
             } else {
                 var count = 0L
                 val buf = ByteArray(64 * 1024)
-                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                openUriStream(uri)?.use { stream ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = stream.read(buf)
@@ -229,6 +375,9 @@ class TransferManager(private val appContext: Context) {
             require(exactSize > 0L) { "Empty files are not supported." }
             return@withContext PreparedSendFile(name, mime, exactSize, singleUri = uri)
         }
+
+        val estimatedTotal = uris.sumOf { inspectFileName(it).second.coerceAtLeast(0L) }
+        ensureSufficientCacheSpace(estimatedTotal)
 
         updateProgress(
             title = title,
@@ -247,7 +396,7 @@ class TransferManager(private val appContext: Context) {
                     val (rawName, _) = inspectFileName(uri)
                     val safeName = deduplicateZipName(sanitizeFilename(rawName), usedNames)
                     zos.putNextEntry(ZipEntry(safeName))
-                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    openUriStream(uri)?.use { input ->
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
@@ -270,9 +419,9 @@ class TransferManager(private val appContext: Context) {
         }
     }
 
-    private fun openPreparedStream(prepared: PreparedSendFile) =
+    private fun openPreparedStream(prepared: PreparedSendFile): InputStream =
         prepared.tempZipFile?.let { FileInputStream(it) }
-            ?: appContext.contentResolver.openInputStream(requireNotNull(prepared.singleUri))
+            ?: openUriStream(requireNotNull(prepared.singleUri))
             ?: throw IllegalStateException("Unable to open selected file.")
 
     suspend fun sendFiles(
@@ -287,46 +436,33 @@ class TransferManager(private val appContext: Context) {
         note: String,
         wantDeleteLink: Boolean,
         plusToken: String?,
-    ): SendOutcome = runTracked("Encrypting & Sending", "Preparing file…") { startedAtMs ->
+    ): SendOutcome = runTracked(client, "Encrypting & Sending", "Preparing file…") { startedAtMs ->
         if (protectionMode == ProtectionMode.PASSPHRASE) {
             require(passphrase.length >= 8) { "Passphrase must be at least 8 characters." }
         }
         val prepared = prepareInput(uris, "Encrypting & Sending", startedAtMs)
         val fileKey = CryptoEngine.generateFileKey()
+        var succeeded = false
         try {
+            // Check server config and size limit BEFORE spending time hashing a huge file
+            val config = withContext(Dispatchers.IO) { client.getCliConfig(plusToken) }
+            if (prepared.sizeBytes > config.maxFileSizeBytes) {
+                throw IllegalStateException(
+                    if (config.plusActive) {
+                        "File exceeds the maximum SealDrop Plus upload size."
+                    } else {
+                        "File exceeds the free tier upload limit."
+                    },
+                )
+            }
+
             val metadataIv = CryptoEngine.generateIv()
             val fileIv = CryptoEngine.generateIv()
             val plan = UploadPlan.create(prepared.sizeBytes, paddingLevel)
-
-            updateProgress(
-                title = prepared.displayName,
-                stage = "Computing integrity hash…",
-                fraction = 0.04f,
-                stageIndex = 0,
-                detailText = "Chained SHA-256",
-                startedAtMs = startedAtMs,
-                bytesTotal = prepared.sizeBytes,
-            )
-            val sha256 = withContext(Dispatchers.IO) {
-                openPreparedStream(prepared).use { stream ->
-                    StreamingCrypto.computeChainedSha256(stream, prepared.sizeBytes, plan.chunkSizeBytes)
-                }
+            val callerJob = currentCoroutineContext()[Job]
+            val checkCancel = {
+                if (callerJob != null && !callerJob.isActive) throw CancellationException()
             }
-
-            val cleanNote = note.trim().takeIf { it.isNotEmpty() }
-            val meta = FileMetadata(
-                filename = prepared.displayName,
-                mimeType = prepared.mimeType,
-                sizeBytes = prepared.sizeBytes,
-                storageFormat = "stream-v1",
-                chunkSizeBytes = plan.chunkSizeBytes,
-                chunkCount = plan.chunkCount,
-                padded = true,
-                paddedSizeBytes = plan.paddedSizeBytes,
-                note = cleanNote,
-                sha256 = sha256,
-            )
-            val encMeta = CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
 
             updateProgress(
                 title = prepared.displayName,
@@ -343,6 +479,7 @@ class TransferManager(private val appContext: Context) {
                 sizeBytes = prepared.sizeBytes,
                 expiryPreset = expiryPreset,
                 plusToken = plusToken,
+                prefetchedConfig = config,
                 onWaiting = {
                     updateProgress(
                         title = prepared.displayName,
@@ -355,6 +492,43 @@ class TransferManager(private val appContext: Context) {
                     )
                 },
             )
+
+            updateProgress(
+                title = prepared.displayName,
+                stage = "Computing integrity hash…",
+                fraction = 0.04f,
+                stageIndex = 0,
+                detailText = "Chained SHA-256",
+                startedAtMs = startedAtMs,
+                bytesTotal = prepared.sizeBytes,
+            )
+            val sha256 = withContext(Dispatchers.IO) {
+                openPreparedStream(prepared).use { stream ->
+                    StreamingCrypto.computeChainedSha256(
+                        stream,
+                        prepared.sizeBytes,
+                        plan.chunkSizeBytes,
+                        checkCancelled = checkCancel,
+                    )
+                }
+            }
+
+            val cleanNote = note.trim().takeIf { it.isNotEmpty() }
+            val meta = FileMetadata(
+                filename = prepared.displayName,
+                mimeType = prepared.mimeType,
+                sizeBytes = prepared.sizeBytes,
+                storageFormat = "stream-v1",
+                chunkSizeBytes = plan.chunkSizeBytes,
+                chunkCount = plan.chunkCount,
+                padded = true,
+                paddedSizeBytes = plan.paddedSizeBytes,
+                note = cleanNote,
+                sha256 = sha256,
+            )
+            val encMeta = withContext(Dispatchers.Default) {
+                CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
+            }
 
             updateProgress(
                 title = prepared.displayName,
@@ -406,10 +580,11 @@ class TransferManager(private val appContext: Context) {
                                     chunkRange = plan.chunkRange(partIndex),
                                     key = fileKey,
                                     baseIv = fileIv,
+                                    checkCancelled = checkCancel,
                                 )
                             }
                             currentCoroutineContext().ensureActive()
-                            client.uploadSendPart(initResp.fileId, partIndex, partFile)
+                            retryPartUpload { client.uploadSendPart(initResp.fileId, partIndex, partFile) }
                             val pctAfter = 0.05f + 0.85f * ((partIndex + 1).toFloat() / plan.partCount.toFloat())
                             updateProgress(
                                 title = prepared.displayName,
@@ -439,24 +614,28 @@ class TransferManager(private val appContext: Context) {
                 client.completeSend(initResp.fileId)
             }
 
+            // Run expensive PBKDF2 key wrapping off the Main thread
             var generatedAccessCode: String? = null
-            val shareUrl = when (protectionMode) {
-                ProtectionMode.LINK_ONLY -> SealDropLinks.buildSendLink(initResp.fileId, fileKey, origin)
-                ProtectionMode.PASSPHRASE -> {
-                    val wrapped = PassphraseCrypto.wrapKeyWithPassphrase(fileKey, passphrase)
-                    SealDropLinks.buildPassphraseLink(initResp.fileId, wrapped, origin)
-                }
-                ProtectionMode.ACCESS_CODE -> {
-                    val code = preGeneratedAccessCode?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: PassphraseCrypto.generateAccessCode()
-                    generatedAccessCode = code
-                    val wrapped = PassphraseCrypto.wrapKeyWithAccessCode(fileKey, code)
-                    SealDropLinks.buildAccessCodeLink(initResp.fileId, wrapped, origin)
+            val shareUrl = withContext(Dispatchers.Default) {
+                when (protectionMode) {
+                    ProtectionMode.LINK_ONLY -> SealDropLinks.buildSendLink(initResp.fileId, fileKey, origin)
+                    ProtectionMode.PASSPHRASE -> {
+                        val wrapped = PassphraseCrypto.wrapKeyWithPassphrase(fileKey, passphrase)
+                        SealDropLinks.buildPassphraseLink(initResp.fileId, wrapped, origin)
+                    }
+                    ProtectionMode.ACCESS_CODE -> {
+                        val code = preGeneratedAccessCode?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: PassphraseCrypto.generateAccessCode()
+                        generatedAccessCode = code
+                        val wrapped = PassphraseCrypto.wrapKeyWithAccessCode(fileKey, code)
+                        SealDropLinks.buildAccessCodeLink(initResp.fileId, wrapped, origin)
+                    }
                 }
             }
             val deleteUrl = initResp.deleteToken?.let {
                 SealDropLinks.buildDeleteLink(initResp.fileId, it, origin)
             }
+            succeeded = true
             SendOutcome(
                 fileId = initResp.fileId,
                 shareUrl = shareUrl,
@@ -472,6 +651,9 @@ class TransferManager(private val appContext: Context) {
         } finally {
             fileKey.fill(0)
             prepared.tempZipFile?.delete()
+            if (succeeded) {
+                cleanupSecretTempUris(uris)
+            }
         }
     }
 
@@ -481,8 +663,8 @@ class TransferManager(private val appContext: Context) {
         label: String,
         expiryPreset: String,
         plusToken: String?,
-    ): VaultDropEntry = runTracked("Creating Receive Drop", "Generating X-Wing keys…") { startedAtMs ->
-        val keyPair = XWingCrypto.generateOwnerKeyPair()
+    ): VaultDropEntry = runTracked(client, "Creating Receive Drop", "Generating X-Wing keys…") { startedAtMs ->
+        val keyPair = withContext(Dispatchers.Default) { XWingCrypto.generateOwnerKeyPair() }
         updateProgress(
             title = "Creating Receive Drop",
             stage = "Verify in browser…",
@@ -547,12 +729,17 @@ class TransferManager(private val appContext: Context) {
         uris: List<Uri>,
         note: String,
         plusToken: String?,
-    ): String = runTracked("Uploading to Drop", "Checking drop session…") { startedAtMs ->
+    ): String = runTracked(client, "Uploading to Drop", "Checking drop session…") { startedAtMs ->
         val session = withContext(Dispatchers.IO) { client.getReceiveSession(dropId) }
         check(session.isOpen) { "This receive drop is closed or expired." }
 
         val prepared = prepareInput(uris, "Uploading to Drop", startedAtMs)
         val fileKey = CryptoEngine.generateFileKey()
+        val callerJob = currentCoroutineContext()[Job]
+        val checkCancel = {
+            if (callerJob != null && !callerJob.isActive) throw CancellationException()
+        }
+        var succeeded = false
         try {
             val metadataIv = CryptoEngine.generateIv()
             val fileIv = CryptoEngine.generateIv()
@@ -569,7 +756,12 @@ class TransferManager(private val appContext: Context) {
             )
             val sha256 = withContext(Dispatchers.IO) {
                 openPreparedStream(prepared).use { stream ->
-                    StreamingCrypto.computeChainedSha256(stream, prepared.sizeBytes, plan.chunkSizeBytes)
+                    StreamingCrypto.computeChainedSha256(
+                        stream,
+                        prepared.sizeBytes,
+                        plan.chunkSizeBytes,
+                        checkCancelled = checkCancel,
+                    )
                 }
             }
 
@@ -584,7 +776,9 @@ class TransferManager(private val appContext: Context) {
                 note = note.trim().takeIf { it.isNotEmpty() },
                 sha256 = sha256,
             )
-            val encMeta = CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
+            val encMeta = withContext(Dispatchers.Default) {
+                CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
+            }
 
             updateProgress(
                 title = prepared.displayName,
@@ -595,36 +789,38 @@ class TransferManager(private val appContext: Context) {
                 startedAtMs = startedAtMs,
                 bytesTotal = prepared.sizeBytes,
             )
-            val initReq = when (session.keyExchange) {
-                XWingCrypto.IDENTIFIER -> {
-                    val wrapped = XWingCrypto.wrapFileKey(fileKey, session.publicKey, dropId)
-                    ReceiveFileInitRequest(
-                        sizeBytes = prepared.sizeBytes,
-                        encryptedMetadata = Base64Url.encode(encMeta),
-                        metadataIv = Base64Url.encode(metadataIv),
-                        fileIv = Base64Url.encode(fileIv),
-                        chunkCount = plan.chunkCount,
-                        keyExchange = XWingCrypto.IDENTIFIER,
-                        wrappedFileKey = wrapped.wrappedKey,
-                        kemCiphertext = wrapped.kemCiphertext,
-                        wrappedKeyIv = wrapped.wrappedKeyIv,
-                    )
+            val initReq = withContext(Dispatchers.Default) {
+                when (session.keyExchange) {
+                    XWingCrypto.IDENTIFIER -> {
+                        val wrapped = XWingCrypto.wrapFileKey(fileKey, session.publicKey, dropId)
+                        ReceiveFileInitRequest(
+                            sizeBytes = prepared.sizeBytes,
+                            encryptedMetadata = Base64Url.encode(encMeta),
+                            metadataIv = Base64Url.encode(metadataIv),
+                            fileIv = Base64Url.encode(fileIv),
+                            chunkCount = plan.chunkCount,
+                            keyExchange = XWingCrypto.IDENTIFIER,
+                            wrappedFileKey = wrapped.wrappedKey,
+                            kemCiphertext = wrapped.kemCiphertext,
+                            wrappedKeyIv = wrapped.wrappedKeyIv,
+                        )
+                    }
+                    P256KeyExchange.IDENTIFIER -> {
+                        val wrapped = P256KeyExchange.wrapFileKey(fileKey, session.publicKey)
+                        ReceiveFileInitRequest(
+                            sizeBytes = prepared.sizeBytes,
+                            encryptedMetadata = Base64Url.encode(encMeta),
+                            metadataIv = Base64Url.encode(metadataIv),
+                            fileIv = Base64Url.encode(fileIv),
+                            chunkCount = plan.chunkCount,
+                            keyExchange = P256KeyExchange.IDENTIFIER,
+                            wrappedFileKey = wrapped.wrappedKey,
+                            ephemeralPublicKey = wrapped.ephemeralPublicKey,
+                            wrappedKeyIv = wrapped.wrappedKeyIv,
+                        )
+                    }
+                    else -> error("Unsupported drop key exchange: ${session.keyExchange}")
                 }
-                P256KeyExchange.IDENTIFIER -> {
-                    val wrapped = P256KeyExchange.wrapFileKey(fileKey, session.publicKey)
-                    ReceiveFileInitRequest(
-                        sizeBytes = prepared.sizeBytes,
-                        encryptedMetadata = Base64Url.encode(encMeta),
-                        metadataIv = Base64Url.encode(metadataIv),
-                        fileIv = Base64Url.encode(fileIv),
-                        chunkCount = plan.chunkCount,
-                        keyExchange = P256KeyExchange.IDENTIFIER,
-                        wrappedFileKey = wrapped.wrappedKey,
-                        ephemeralPublicKey = wrapped.ephemeralPublicKey,
-                        wrappedKeyIv = wrapped.wrappedKeyIv,
-                    )
-                }
-                else -> error("Unsupported drop key exchange: ${session.keyExchange}")
             }
 
             val initResp = withContext(Dispatchers.IO) {
@@ -656,10 +852,13 @@ class TransferManager(private val appContext: Context) {
                                     chunkRange = plan.chunkRange(partIndex),
                                     key = fileKey,
                                     baseIv = fileIv,
+                                    checkCancelled = checkCancel,
                                 )
                             }
                             currentCoroutineContext().ensureActive()
-                            client.uploadReceivePart(dropId, initResp.receivedFileId, partIndex, partFile)
+                            retryPartUpload {
+                                client.uploadReceivePart(dropId, initResp.receivedFileId, partIndex, partFile)
+                            }
                         } finally {
                             partFile.delete()
                         }
@@ -677,10 +876,14 @@ class TransferManager(private val appContext: Context) {
                 )
                 client.completeReceiveFile(dropId, initResp.receivedFileId)
             }
+            succeeded = true
             prepared.displayName
         } finally {
             fileKey.fill(0)
             prepared.tempZipFile?.delete()
+            if (succeeded) {
+                cleanupSecretTempUris(uris)
+            }
         }
     }
 
@@ -688,32 +891,41 @@ class TransferManager(private val appContext: Context) {
         client: SealDropClient,
         dropId: String,
         privateKeyFragment: String,
-    ): List<DecryptedOwnerFile> = withContext(Dispatchers.IO) {
+    ): OwnerInboxResult = withContext(Dispatchers.IO) {
         val resp = client.getOwnerFiles(dropId)
-        resp.files.map { entry ->
-            val fileKey = when (entry.keyExchange) {
-                XWingCrypto.IDENTIFIER -> XWingCrypto.unwrapFileKey(
-                    wrappedKey = entry.wrappedFileKey,
-                    kemCiphertext = requireNotNull(entry.kemCiphertext) { "Missing X-Wing ciphertext." },
-                    wrappedKeyIv = entry.wrappedKeyIv,
-                    ownerPrivateKeyFragment = privateKeyFragment,
-                    dropId = dropId,
+        val decrypted = mutableListOf<DecryptedOwnerFile>()
+        var failed = 0
+        resp.files.forEach { entry ->
+            var fileKey: ByteArray? = null
+            try {
+                fileKey = when (entry.keyExchange) {
+                    XWingCrypto.IDENTIFIER -> XWingCrypto.unwrapFileKey(
+                        wrappedKey = entry.wrappedFileKey,
+                        kemCiphertext = requireNotNull(entry.kemCiphertext) { "Missing X-Wing ciphertext." },
+                        wrappedKeyIv = entry.wrappedKeyIv,
+                        ownerPrivateKeyFragment = privateKeyFragment,
+                        dropId = dropId,
+                    )
+                    P256KeyExchange.IDENTIFIER -> P256KeyExchange.unwrapFileKey(
+                        wrappedKey = entry.wrappedFileKey,
+                        ephemeralPublicKey = requireNotNull(entry.ephemeralPublicKey) { "Missing ephemeral key." },
+                        wrappedKeyIv = entry.wrappedKeyIv,
+                        ownerPrivateKeyFragment = privateKeyFragment,
+                    )
+                    else -> error("Unsupported key exchange: ${entry.keyExchange}")
+                }
+                val meta = CryptoEngine.decryptMetadata(
+                    Base64Url.decode(entry.encryptedMetadata),
+                    fileKey,
+                    Base64Url.decode(entry.metadataIv),
                 )
-                P256KeyExchange.IDENTIFIER -> P256KeyExchange.unwrapFileKey(
-                    wrappedKey = entry.wrappedFileKey,
-                    ephemeralPublicKey = requireNotNull(entry.ephemeralPublicKey) { "Missing ephemeral key." },
-                    wrappedKeyIv = entry.wrappedKeyIv,
-                    ownerPrivateKeyFragment = privateKeyFragment,
-                )
-                else -> error("Unsupported key exchange: ${entry.keyExchange}")
+                decrypted.add(DecryptedOwnerFile(entry, fileKey, meta))
+            } catch (_: Throwable) {
+                fileKey?.fill(0)
+                failed++
             }
-            val meta = CryptoEngine.decryptMetadata(
-                Base64Url.decode(entry.encryptedMetadata),
-                fileKey,
-                Base64Url.decode(entry.metadataIv),
-            )
-            DecryptedOwnerFile(entry, fileKey, meta)
         }
+        OwnerInboxResult(files = decrypted, failedCount = failed)
     }
 
     suspend fun downloadSendFile(
@@ -723,12 +935,18 @@ class TransferManager(private val appContext: Context) {
         metadata: FileMetadata,
         fileIvB64: String,
     ): SavedDownload = runTracked(
+        client = client,
         title = metadata.filename,
         initialStage = "Connecting…",
         direction = TransferDirection.DOWNLOAD,
         bytesTotal = metadata.sizeBytes,
     ) { startedAtMs ->
+        ensureSufficientCacheSpace(metadata.sizeBytes)
         val tempFile = File(appContext.cacheDir, "dl_${link.fileId}_${System.currentTimeMillis()}.part")
+        val callerJob = currentCoroutineContext()[Job]
+        val checkCancel = {
+            if (callerJob != null && !callerJob.isActive) throw CancellationException()
+        }
         try {
             val plan = DownloadPlan.fromMetadata(metadata)
             val baseIv = Base64Url.decode(fileIvB64)
@@ -756,6 +974,7 @@ class TransferManager(private val appContext: Context) {
                                     bytesTotal = metadata.sizeBytes,
                                 )
                             },
+                            checkCancelled = checkCancel,
                         )
                     }
                 }
@@ -771,7 +990,7 @@ class TransferManager(private val appContext: Context) {
                 bytesTransferred = metadata.sizeBytes,
                 bytesTotal = metadata.sizeBytes,
             )
-            commitToDownloads(tempFile, sanitizeFilename(metadata.filename), metadata.mimeType)
+            commitToDownloads(tempFile, sanitizeFilename(metadata.filename), sanitizeMimeType(metadata.mimeType))
         } finally {
             tempFile.delete()
         }
@@ -782,12 +1001,18 @@ class TransferManager(private val appContext: Context) {
         dropId: String,
         ownerFile: DecryptedOwnerFile,
     ): SavedDownload = runTracked(
+        client = client,
         title = ownerFile.metadata.filename,
         initialStage = "Connecting…",
         direction = TransferDirection.DOWNLOAD,
         bytesTotal = ownerFile.metadata.sizeBytes,
     ) { startedAtMs ->
+        ensureSufficientCacheSpace(ownerFile.metadata.sizeBytes)
         val tempFile = File(appContext.cacheDir, "owner_${ownerFile.entry.receivedFileId}_${System.currentTimeMillis()}.part")
+        val callerJob = currentCoroutineContext()[Job]
+        val checkCancel = {
+            if (callerJob != null && !callerJob.isActive) throw CancellationException()
+        }
         try {
             val plan = DownloadPlan.fromMetadata(ownerFile.metadata, ownerFile.entry.chunkCount)
             val baseIv = Base64Url.decode(ownerFile.entry.fileIv)
@@ -815,6 +1040,7 @@ class TransferManager(private val appContext: Context) {
                                     bytesTotal = ownerFile.metadata.sizeBytes,
                                 )
                             },
+                            checkCancelled = checkCancel,
                         )
                     }
                 }
@@ -830,7 +1056,11 @@ class TransferManager(private val appContext: Context) {
                 bytesTransferred = ownerFile.metadata.sizeBytes,
                 bytesTotal = ownerFile.metadata.sizeBytes,
             )
-            commitToDownloads(tempFile, sanitizeFilename(ownerFile.metadata.filename), ownerFile.metadata.mimeType)
+            commitToDownloads(
+                tempFile,
+                sanitizeFilename(ownerFile.metadata.filename),
+                sanitizeMimeType(ownerFile.metadata.mimeType),
+            )
         } finally {
             tempFile.delete()
         }
@@ -841,7 +1071,7 @@ class TransferManager(private val appContext: Context) {
         filename: String,
         mimeType: String,
     ): SavedDownload = withContext(Dispatchers.IO) {
-        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        val safeMime = sanitizeMimeType(mimeType)
         val size = verifiedFile.length()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -859,9 +1089,14 @@ class TransferManager(private val appContext: Context) {
                 } ?: throw IllegalStateException("Could not write to Downloads.")
                 val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
-                SavedDownload(filename, safeMime, size, uri)
+                val finalName = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+                    }
+                }.getOrNull() ?: filename
+                SavedDownload(finalName, safeMime, size, uri)
             } catch (err: Throwable) {
-                resolver.delete(uri, null, null)
+                runCatching { resolver.delete(uri, null, null) }
                 throw err
             }
         } else {
@@ -914,11 +1149,19 @@ class TransferManager(private val appContext: Context) {
             url
         }
 
+    private fun sanitizeMimeType(raw: String): String {
+        val base = raw.substringBefore(';').trim().lowercase()
+        return if (MIME_PATTERN.matches(base)) base else "application/octet-stream"
+    }
+
     private fun sanitizeFilename(name: String): String {
-        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val stripped = name.substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[\\u0000-\\u001F<>:\"|?*]"), "_")
             .trim()
-        return base.ifEmpty { "sealdrop-file" }
+            .trimStart('.')
+            .trim()
+        val safe = if (stripped.isEmpty() || stripped == "." || stripped == "..") "sealdrop-file" else stripped
+        return if (safe.length > MAX_FILENAME_CHARS) safe.take(MAX_FILENAME_CHARS) else safe
     }
 
     private fun deduplicateZipName(name: String, used: MutableSet<String>): String {
@@ -946,5 +1189,14 @@ class TransferManager(private val appContext: Context) {
             idx++
         }
         return candidate
+    }
+
+    companion object {
+        private const val SECRET_TMP_DIR = "secret_tmp"
+        private const val MAX_WIPE_BYTES = 1024L * 1024L
+        private const val STORAGE_HEADROOM_BYTES = 4L * 1024L * 1024L
+        private const val MAX_UPLOAD_RETRIES = 3
+        private const val MAX_FILENAME_CHARS = 180
+        private val MIME_PATTERN = Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$")
     }
 }

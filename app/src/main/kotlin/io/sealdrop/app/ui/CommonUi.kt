@@ -1,7 +1,9 @@
 package io.sealdrop.app.ui
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.webkit.MimeTypeMap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,10 +15,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -31,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,12 +47,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.sealdrop.app.R
 import io.sealdrop.app.qr.QrCodeGenerator
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.SealCard
@@ -89,12 +98,15 @@ fun TransferProgressModalSheet(
     ModalBottomSheet(
         onDismissRequest = { /* keep non-dismissible while transferring */ },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = SealColors.BgDeep,
         dragHandle = null,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -178,11 +190,27 @@ fun TransferProgressModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = null, tint = SealColors.ErrorRed, modifier = Modifier.size(16.dp))
-                Text("Cancel", color = SealColors.ErrorRed, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    stringResource(R.string.action_cancel),
+                    color = SealColors.ErrorRed,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+private fun resolveViewMimeType(download: SavedDownload): String {
+    if (download.mimeType != "application/octet-stream" && download.mimeType.isNotBlank()) {
+        return download.mimeType
+    }
+    val ext = download.filename.substringAfterLast('.', "").lowercase()
+    if (ext.isNotEmpty()) {
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+    }
+    return "*/*"
 }
 
 @Composable
@@ -190,6 +218,7 @@ fun SavedDownloadCard(
     download: SavedDownload,
     context: Context,
     onDismiss: () -> Unit,
+    onMessage: (String) -> Unit = {},
 ) {
     SealCard(
         tint = SealColors.Success,
@@ -229,12 +258,14 @@ fun SavedDownloadCard(
                     .clickable {
                         try {
                             val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(download.uri, download.mimeType)
+                                setDataAndType(download.uri, resolveViewMimeType(download))
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(Intent.createChooser(intent, download.filename))
+                            context.startActivity(Intent.createChooser(intent, download.filename).apply {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            })
                         } catch (_: Throwable) {
-                            // No handler installed.
+                            onMessage("No app installed to open this file. Saved in Downloads.")
                         }
                     }
                     .padding(vertical = 10.dp),
@@ -242,7 +273,13 @@ fun SavedDownloadCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = SealColors.Success, modifier = Modifier.size(16.dp))
-                Text("Open", color = SealColors.Success, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, modifier = Modifier.padding(start = 6.dp))
+                Text(
+                    stringResource(R.string.action_open),
+                    color = SealColors.Success,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
             }
             Row(
                 modifier = Modifier
@@ -252,14 +289,20 @@ fun SavedDownloadCard(
                     .border(1.dp, SealColors.Border, RoundedCornerShape(13.dp))
                     .clickable {
                         try {
+                            val clip = ClipData.newRawUri(download.filename, download.uri)
                             val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = download.mimeType
+                                type = download.mimeType.ifBlank { "*/*" }
                                 putExtra(Intent.EXTRA_STREAM, download.uri)
+                                clipData = clip
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(Intent.createChooser(intent, download.filename))
+                            val chooser = Intent.createChooser(intent, download.filename).apply {
+                                clipData = clip
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(chooser)
                         } catch (_: Throwable) {
-                            // Share cancelled or unavailable.
+                            onMessage("Could not open share sheet.")
                         }
                     }
                     .padding(vertical = 10.dp),
@@ -267,7 +310,13 @@ fun SavedDownloadCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.Share, contentDescription = null, tint = SealColors.TextPrimary, modifier = Modifier.size(16.dp))
-                Text("Share", color = SealColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, modifier = Modifier.padding(start = 6.dp))
+                Text(
+                    stringResource(R.string.action_share),
+                    color = SealColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
             }
         }
     }
@@ -280,7 +329,7 @@ fun QrCodeDialog(
     subtitle: String = "Scan with SealDrop or Camera",
     onDismiss: () -> Unit,
 ) {
-    val bitmap = remember(content) { QrCodeGenerator.generateBitmap(content, 512).asImageBitmap() }
+    val bitmap = remember(content) { QrCodeGenerator.generateBitmap(content, 512)?.asImageBitmap() }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SealColors.BgRaised,
@@ -296,16 +345,25 @@ fun QrCodeDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color.White)
-                        .padding(14.dp),
-                ) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = title,
-                        modifier = Modifier.size(220.dp),
+                if (bitmap != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White)
+                            .padding(14.dp),
+                    ) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = title,
+                            filterQuality = FilterQuality.None,
+                            modifier = Modifier.size(220.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Link is too long for a QR code — copy or share it directly.",
+                        color = SealColors.WarningAmber,
+                        fontSize = 13.sp,
                     )
                 }
                 Text(

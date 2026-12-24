@@ -5,20 +5,40 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class TransferFormatException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 class ChainedHasher {
     private var state: ByteArray? = null
+    private var activeDigest: MessageDigest? = null
 
-    fun update(chunk: ByteArray, offset: Int = 0, length: Int = chunk.size - offset) {
+    fun beginChunk() {
         val md = MessageDigest.getInstance("SHA-256")
         val prev = state
         if (prev != null) {
             md.update(prev)
         }
-        md.update(chunk, offset, length)
+        activeDigest = md
+    }
+
+    fun updateChunk(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset) {
+        val md = activeDigest ?: error("beginChunk() must be called before updateChunk()")
+        md.update(bytes, offset, length)
+    }
+
+    fun finishChunk() {
+        val md = activeDigest ?: error("beginChunk() must be called before finishChunk()")
         state = md.digest()
+        activeDigest = null
+    }
+
+    fun update(chunk: ByteArray, offset: Int = 0, length: Int = chunk.size - offset) {
+        beginChunk()
+        updateChunk(chunk, offset, length)
+        finishChunk()
     }
 
     fun digest(): ByteArray? = state?.copyOf()
@@ -82,7 +102,11 @@ data class UploadPlan(
                 throw TransferFormatException("File exceeds the 200 GiB upload limit.")
             }
             if (chunkSizeBytes <= 0) throw TransferFormatException("Invalid chunk size.")
-            val realCount = ((fileSize + chunkSizeBytes - 1L) / chunkSizeBytes).toInt()
+            val realCountLong = (fileSize + chunkSizeBytes - 1L) / chunkSizeBytes
+            if (realCountLong > Int.MAX_VALUE.toLong()) {
+                throw TransferFormatException("File has too many chunks.")
+            }
+            val realCount = realCountLong.toInt()
             val effectivePadded: Long?
             val totalChunks: Int
             if (paddedSizeBytes != null) {
@@ -92,7 +116,11 @@ data class UploadPlan(
                         throw TransferFormatException("Padded file exceeds the 200 GiB upload limit.")
                     }
                     effectivePadded = paddedSizeBytes
-                    totalChunks = ((paddedSizeBytes + chunkSizeBytes - 1L) / chunkSizeBytes).toInt()
+                    val totalLong = (paddedSizeBytes + chunkSizeBytes - 1L) / chunkSizeBytes
+                    if (totalLong > Int.MAX_VALUE.toLong()) {
+                        throw TransferFormatException("File has too many chunks.")
+                    }
+                    totalChunks = totalLong.toInt()
                 } else {
                     effectivePadded = null
                     totalChunks = realCount
@@ -126,16 +154,24 @@ data class DownloadPlan(
     companion object {
         fun fromMetadata(metadata: FileMetadata, fallbackChunkCount: Int? = null): DownloadPlan {
             val originalSize = metadata.sizeBytes
-            if (originalSize <= 0L) throw TransferFormatException("Invalid file size in metadata.")
+            if (originalSize <= 0L || originalSize > StreamingCrypto.MAX_FILE_SIZE_BYTES) {
+                throw TransferFormatException("Invalid file size in metadata.")
+            }
             val chunkSize = metadata.chunkSizeBytes ?: StreamingCrypto.CHUNK_SIZE_BYTES
-            if (chunkSize <= 0) throw TransferFormatException("Invalid chunk size in metadata.")
-            val fallbackCount = maxOf(1, ((originalSize + chunkSize - 1L) / chunkSize).toInt())
-            val chunkCount = metadata.chunkCount ?: fallbackChunkCount ?: fallbackCount
+            if (chunkSize <= 0 || chunkSize > StreamingCrypto.CHUNK_SIZE_BYTES) {
+                throw TransferFormatException("Invalid chunk size in metadata.")
+            }
+            val fallbackCountLong = maxOf(1L, (originalSize + chunkSize - 1L) / chunkSize)
+            if (fallbackCountLong > Int.MAX_VALUE.toLong()) {
+                throw TransferFormatException("Invalid chunk count in metadata.")
+            }
+            val chunkCount = metadata.chunkCount ?: fallbackChunkCount ?: fallbackCountLong.toInt()
             if (chunkCount <= 0) throw TransferFormatException("Invalid chunk count in metadata.")
 
             val decryptLength = when {
                 metadata.paddedSizeBytes != null -> {
-                    if (metadata.paddedSizeBytes < originalSize) {
+                    val maxAllowed = Padding.maxAllowedPaddedSize(originalSize)
+                    if (metadata.paddedSizeBytes < originalSize || metadata.paddedSizeBytes > maxAllowed) {
                         throw TransferFormatException("Invalid padded size in metadata.")
                     }
                     metadata.paddedSizeBytes
@@ -150,8 +186,8 @@ data class DownloadPlan(
                 else -> originalSize
             }
 
-            val expectedChunkCount = ((decryptLength + chunkSize - 1L) / chunkSize).toInt()
-            if (chunkCount != expectedChunkCount) {
+            val expectedChunkCountLong = (decryptLength + chunkSize - 1L) / chunkSize
+            if (expectedChunkCountLong > Int.MAX_VALUE.toLong() || chunkCount.toLong() != expectedChunkCountLong) {
                 throw TransferFormatException("Chunk count does not match declared length.")
             }
             val encryptedPayload = decryptLength + chunkCount.toLong() * CryptoEngine.GCM_TAG_BYTES
@@ -164,6 +200,7 @@ object StreamingCrypto {
     const val CHUNK_SIZE_BYTES = 10 * 1024 * 1024 // 10 MiB
     const val TRANSPORT_CHUNKS_PER_PART = 8
     const val MAX_FILE_SIZE_BYTES = 200L * 1024 * 1024 * 1024 // 200 GiB
+    private const val IO_BUFFER_BYTES = 64 * 1024 // 64 KiB
 
     fun deriveChunkIv(baseIv: ByteArray, chunkIndex: Long): ByteArray {
         require(baseIv.size == CryptoEngine.IV_BYTES) { "baseIv must be 12 bytes" }
@@ -199,11 +236,20 @@ object StreamingCrypto {
         key: ByteArray,
         baseIv: ByteArray,
         chunkIndex: Long,
+    ): ByteArray = decryptChunkSlice(ciphertext, 0, ciphertext.size, key, baseIv, chunkIndex)
+
+    private fun decryptChunkSlice(
+        ciphertext: ByteArray,
+        offset: Int,
+        length: Int,
+        key: ByteArray,
+        baseIv: ByteArray,
+        chunkIndex: Long,
     ): ByteArray = try {
-        CryptoEngine.decryptAesGcm(ciphertext, key, deriveChunkIv(baseIv, chunkIndex))
+        CryptoEngine.decryptAesGcm(ciphertext, offset, length, key, deriveChunkIv(baseIv, chunkIndex))
     } catch (err: AEADBadTagException) {
         if (chunkIndex in 1L..0xFFFF_FFFFL) {
-            CryptoEngine.decryptAesGcm(ciphertext, key, deriveLegacyBuggyChunkIv(baseIv, chunkIndex))
+            CryptoEngine.decryptAesGcm(ciphertext, offset, length, key, deriveLegacyBuggyChunkIv(baseIv, chunkIndex))
         } else {
             throw err
         }
@@ -220,9 +266,9 @@ object StreamingCrypto {
     }
 
     /**
-     * Reads [input] chunk-by-chunk, hashes original unpadded bytes, pads per [plan],
-     * and writes encrypted `stream-v1` bytes for a single chunk range into [output].
-     * Returns total encrypted bytes written.
+     * Reads [input] in 64 KiB streaming blocks, hashes original unpadded bytes, pads per [plan],
+     * and streams encrypted `stream-v1` bytes directly through AES-GCM into [output].
+     * Keeps peak heap allocation under ~256 KiB regardless of chunk or padding size.
      */
     fun encryptChunkRange(
         input: InputStream,
@@ -233,55 +279,109 @@ object StreamingCrypto {
         baseIv: ByteArray,
         hasher: ChainedHasher? = null,
         onBytesRead: ((Long) -> Unit)? = null,
+        checkCancelled: (() -> Unit)? = null,
     ): Long {
+        require(key.size == CryptoEngine.KEY_BYTES) { "AES-256 key must be 32 bytes" }
         var totalEncrypted = 0L
         var totalPlainRead = 0L
-        val chunkBuf = ByteArray(plan.chunkSizeBytes)
+        val inBuf = ByteArray(IO_BUFFER_BYTES)
+        var outBuf = ByteArray(IO_BUFFER_BYTES + CryptoEngine.GCM_TAG_BYTES + 16)
+        val secretKey = SecretKeySpec(key, "AES")
 
-        for (chunkIndex in chunkRange) {
-            val expectedRealLen = if (chunkIndex < plan.realChunkCount) plan.originalChunkLength(chunkIndex) else 0
-            val read = if (expectedRealLen > 0) readFully(input, chunkBuf, expectedRealLen) else 0
-            if (read != expectedRealLen) {
-                throw TransferFormatException("The selected file changed while it was being uploaded.")
+        try {
+            for (chunkIndex in chunkRange) {
+                checkCancelled?.invoke()
+                val iv = deriveChunkIv(baseIv, chunkIndex.toLong())
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(CryptoEngine.GCM_TAG_BITS, iv))
+
+                val expectedRealLen = if (chunkIndex < plan.realChunkCount) plan.originalChunkLength(chunkIndex) else 0
+                val encPlainLen = plan.encryptedPlaintextLength(chunkIndex)
+                if (expectedRealLen > 0) {
+                    hasher?.beginChunk()
+                }
+
+                var realRemaining = expectedRealLen
+                while (realRemaining > 0) {
+                    checkCancelled?.invoke()
+                    val want = minOf(inBuf.size, realRemaining)
+                    val read = readFully(input, inBuf, want)
+                    if (read != want) {
+                        throw TransferFormatException("The selected file changed while it was being uploaded.")
+                    }
+                    hasher?.updateChunk(inBuf, 0, read)
+                    totalPlainRead += read
+                    onBytesRead?.invoke(totalPlainRead)
+
+                    val needOut = cipher.getOutputSize(read)
+                    if (outBuf.size < needOut) outBuf = ByteArray(needOut)
+                    val produced = cipher.update(inBuf, 0, read, outBuf, 0)
+                    if (produced > 0) {
+                        output.write(outBuf, 0, produced)
+                        totalEncrypted += produced
+                    }
+                    realRemaining -= read
+                }
+                if (expectedRealLen > 0) {
+                    hasher?.finishChunk()
+                }
+
+                var padRemaining = encPlainLen - expectedRealLen
+                while (padRemaining > 0) {
+                    checkCancelled?.invoke()
+                    val padLen = minOf(inBuf.size, padRemaining)
+                    CryptoEngine.fillRandom(inBuf, 0, padLen)
+                    val needOut = cipher.getOutputSize(padLen)
+                    if (outBuf.size < needOut) outBuf = ByteArray(needOut)
+                    val produced = cipher.update(inBuf, 0, padLen, outBuf, 0)
+                    if (produced > 0) {
+                        output.write(outBuf, 0, produced)
+                        totalEncrypted += produced
+                    }
+                    padRemaining -= padLen
+                }
+
+                val finalNeed = cipher.getOutputSize(0)
+                if (outBuf.size < finalNeed) outBuf = ByteArray(finalNeed)
+                val finalLen = cipher.doFinal(outBuf, 0)
+                if (finalLen > 0) {
+                    output.write(outBuf, 0, finalLen)
+                    totalEncrypted += finalLen
+                }
             }
-            if (read > 0) {
-                hasher?.update(chunkBuf, 0, read)
-                totalPlainRead += read
-                onBytesRead?.invoke(totalPlainRead)
-            }
-            val encPlainLen = plan.encryptedPlaintextLength(chunkIndex)
-            val plain = if (read == encPlainLen) {
-                if (read == chunkBuf.size) chunkBuf else chunkBuf.copyOf(read)
-            } else {
-                val padded = ByteArray(encPlainLen)
-                if (read > 0) chunkBuf.copyInto(padded, 0, 0, read)
-                CryptoEngine.randomBytes(encPlainLen - read).copyInto(padded, read)
-                padded
-            }
-            val encrypted = encryptChunk(plain, key, baseIv, chunkIndex.toLong())
-            output.write(encrypted)
-            totalEncrypted += encrypted.size
+        } finally {
+            inBuf.fill(0)
         }
         return totalEncrypted
     }
 
     /**
-     * Computes the chained SHA-256 digest of [input] using [chunkSizeBytes] boundaries.
+     * Computes the chained SHA-256 digest of [input] using [chunkSizeBytes] boundaries
+     * with a constant 64 KiB read buffer.
      */
     fun computeChainedSha256(
         input: InputStream,
         expectedSize: Long,
         chunkSizeBytes: Int = CHUNK_SIZE_BYTES,
+        checkCancelled: (() -> Unit)? = null,
     ): String {
         val hasher = ChainedHasher()
-        val buf = ByteArray(chunkSizeBytes)
+        val buf = ByteArray(IO_BUFFER_BYTES)
         var remaining = expectedSize
         while (remaining > 0L) {
-            val want = minOf(chunkSizeBytes.toLong(), remaining).toInt()
-            val got = readFully(input, buf, want)
-            if (got != want) throw TransferFormatException("File changed before upload started.")
-            hasher.update(buf, 0, got)
-            remaining -= got
+            val chunkTarget = minOf(chunkSizeBytes.toLong(), remaining)
+            var chunkRemaining = chunkTarget
+            hasher.beginChunk()
+            while (chunkRemaining > 0L) {
+                checkCancelled?.invoke()
+                val want = minOf(buf.size.toLong(), chunkRemaining).toInt()
+                val got = readFully(input, buf, want)
+                if (got != want) throw TransferFormatException("File changed before upload started.")
+                hasher.updateChunk(buf, 0, got)
+                chunkRemaining -= got
+            }
+            hasher.finishChunk()
+            remaining -= chunkTarget
         }
         val extra = input.read()
         if (extra >= 0) throw TransferFormatException("File changed before upload started.")
@@ -301,27 +401,34 @@ object StreamingCrypto {
         baseIv: ByteArray,
         expectedSha256: String?,
         onProgress: ((Long) -> Unit)? = null,
+        checkCancelled: (() -> Unit)? = null,
     ): Long {
         val hasher = if (expectedSha256 != null) ChainedHasher() else null
         var originalRemaining = plan.originalSize
         var written = 0L
+        val encBuf = ByteArray(plan.chunkSizeBytes + CryptoEngine.GCM_TAG_BYTES)
 
-        for (chunkIndex in 0 until plan.chunkCount) {
-            val encLen = plan.encryptedChunkLength(chunkIndex)
-            val encBuf = ByteArray(encLen)
-            val read = readFully(input, encBuf, encLen)
-            if (read != encLen) {
-                throw TransferFormatException("The download was incomplete or damaged.", EOFException())
+        try {
+            for (chunkIndex in 0 until plan.chunkCount) {
+                checkCancelled?.invoke()
+                val encLen = plan.encryptedChunkLength(chunkIndex)
+                val read = readFully(input, encBuf, encLen)
+                if (read != encLen) {
+                    throw TransferFormatException("The download was incomplete or damaged.", EOFException())
+                }
+                val decrypted = decryptChunkSlice(encBuf, 0, encLen, key, baseIv, chunkIndex.toLong())
+                val emitLen = minOf(decrypted.size.toLong(), originalRemaining).toInt()
+                if (emitLen > 0) {
+                    hasher?.update(decrypted, 0, emitLen)
+                    output.write(decrypted, 0, emitLen)
+                    originalRemaining -= emitLen
+                    written += emitLen
+                    onProgress?.invoke(written)
+                }
+                decrypted.fill(0)
             }
-            val decrypted = decryptChunk(encBuf, key, baseIv, chunkIndex.toLong())
-            val emitLen = minOf(decrypted.size.toLong(), originalRemaining).toInt()
-            if (emitLen > 0) {
-                hasher?.update(decrypted, 0, emitLen)
-                output.write(decrypted, 0, emitLen)
-                originalRemaining -= emitLen
-                written += emitLen
-                onProgress?.invoke(written)
-            }
+        } finally {
+            encBuf.fill(0)
         }
 
         if (input.read() >= 0) {

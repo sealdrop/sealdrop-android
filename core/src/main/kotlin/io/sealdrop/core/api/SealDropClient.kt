@@ -4,6 +4,10 @@ import io.sealdrop.core.crypto.Base64Url
 import io.sealdrop.core.crypto.CryptoEngine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +18,8 @@ import java.io.File
 import java.io.InputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class SealDropClient(
@@ -21,15 +27,38 @@ class SealDropClient(
     private val http: OkHttpClient = defaultHttpClient(),
 ) {
     private val origin = baseUrl.trimEnd('/')
+    private val originUrl: HttpUrl = origin.toHttpUrl()
+    private val activeCalls: MutableSet<Call> =
+        Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
     }
 
+    fun cancelAll() {
+        val snapshot = activeCalls.toList()
+        activeCalls.clear()
+        snapshot.forEach { call -> runCatching { call.cancel() } }
+    }
+
+    private fun apiUrl(vararg segments: String): HttpUrl =
+        originUrl.newBuilder().apply {
+            segments.forEach { addPathSegment(it) }
+        }.build()
+
+    private fun validateHeaderValue(value: String, label: String): String {
+        val trimmed = value.trim()
+        require(trimmed.isNotEmpty()) { "$label is empty." }
+        require(trimmed.none { it.code < 0x20 || it.code >= 0x7f }) {
+            "$label contains invalid characters."
+        }
+        return trimmed
+    }
+
     fun getCliConfig(plusToken: String? = null): CliConfigResponse {
         val req = Request.Builder()
-            .url("$origin/api/cli/config")
+            .url(apiUrl("api", "cli", "config"))
             .applyPlusHeader(plusToken)
             .get()
             .build()
@@ -38,8 +67,8 @@ class SealDropClient(
 
     fun getPlusStatus(plusToken: String): PlusStatusResponse {
         val req = Request.Builder()
-            .url("$origin/api/plus/status")
-            .header(HEADER_PLUS_TOKEN, plusToken.trim())
+            .url(apiUrl("api", "plus", "status"))
+            .header(HEADER_PLUS_TOKEN, validateHeaderValue(plusToken, "Plus token"))
             .get()
             .build()
         return executeJson(req)
@@ -53,6 +82,17 @@ class SealDropClient(
         expiryPreset: String,
         plusToken: String? = null,
     ): String {
+        val parsedVerifyUrl = config.verificationUrl.trim().toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Server returned an untrusted verification URL.")
+        val sameScheme = parsedVerifyUrl.scheme == originUrl.scheme
+        val sameHost = parsedVerifyUrl.host.equals(originUrl.host, ignoreCase = true)
+        val samePort = parsedVerifyUrl.port == originUrl.port
+        val allowedScheme = parsedVerifyUrl.scheme == "https" ||
+            (parsedVerifyUrl.scheme == "http" && originUrl.scheme == "http")
+        if (!allowedScheme || !sameScheme || !sameHost || !samePort) {
+            throw IllegalArgumentException("Server returned an untrusted verification URL.")
+        }
+
         val secretProof = Base64Url.encode(
             MessageDigest.getInstance("SHA-256").digest(deviceSecret.toByteArray(Charsets.UTF_8)),
         )
@@ -62,28 +102,37 @@ class SealDropClient(
             "size_bytes" to sizeBytes.toString(),
             "expiry_preset" to expiryPreset,
         ).joinToString("&") { (k, v) -> "$k=${urlEncode(v)}" }
-        val base = "${config.verificationUrl}?$encoded"
+        val base = "${parsedVerifyUrl.toString().substringBefore('#').substringBefore('?')}?$encoded"
         val freeLimit = config.freeMaxFileSizeBytes ?: 2L * 1024 * 1024 * 1024
         val needsPlus = expiryPreset != "p2p" && expiryPreset != "receive" &&
             !plusToken.isNullOrBlank() && sizeBytes > freeLimit
-        return if (needsPlus) "$base#plus=${urlEncode(requireNotNull(plusToken).trim())}" else base
+        return if (needsPlus) {
+            val cleanToken = validateHeaderValue(requireNotNull(plusToken), "Plus token")
+            "$base#plus=${urlEncode(cleanToken)}"
+        } else {
+            base
+        }
     }
 
     fun newAuthNonce(): Pair<String, String> =
         Base64Url.encode(CryptoEngine.randomBytes(32)) to Base64Url.encode(CryptoEngine.randomBytes(32))
 
     fun pollAuthStatus(requestNonce: String, deviceSecret: String): AuthStatusResponse {
-        val url = "$origin/api/cli/upload-authorizations/status?request_nonce=${urlEncode(requestNonce)}"
+        val url = apiUrl("api", "cli", "upload-authorizations", "status")
+            .newBuilder()
+            .addQueryParameter("request_nonce", requestNonce)
+            .build()
         val req = Request.Builder()
             .url(url)
-            .header(HEADER_DEVICE_SECRET, deviceSecret)
+            .header(HEADER_DEVICE_SECRET, validateHeaderValue(deviceSecret, "Device secret"))
             .get()
             .build()
-        http.newCall(req).execute().use { resp ->
+        return executeTracked(req) { resp ->
             if (resp.code == 202 || resp.isSuccessful) {
-                return json.decodeFromString(resp.body.string())
+                json.decodeFromString(resp.body.string())
+            } else {
+                throw toApiException(resp)
             }
-            throw toApiException(resp)
         }
     }
 
@@ -93,7 +142,7 @@ class SealDropClient(
         plusToken: String? = null,
     ): SendInitResponse {
         val req = Request.Builder()
-            .url("$origin/api/send/init")
+            .url(apiUrl("api", "send", "init"))
             .applyGrantHeaders(authGrant)
             .applyPlusHeader(plusToken)
             .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
@@ -103,7 +152,7 @@ class SealDropClient(
 
     fun uploadSendPart(fileId: String, partIndex: Int, partFile: File) {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/part/$partIndex")
+            .url(apiUrl("api", "send", fileId, "part", partIndex.toString()))
             .put(partFile.asRequestBody(OCTET_MEDIA))
             .build()
         executeEmpty(req)
@@ -111,7 +160,7 @@ class SealDropClient(
 
     fun getSendUploadStatus(fileId: String): UploadStatusResponse {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/upload-status")
+            .url(apiUrl("api", "send", fileId, "upload-status"))
             .get()
             .build()
         return executeJson(req)
@@ -119,7 +168,7 @@ class SealDropClient(
 
     fun completeSend(fileId: String) {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/complete")
+            .url(apiUrl("api", "send", fileId, "complete"))
             .put(EMPTY_BODY)
             .build()
         executeEmpty(req)
@@ -127,7 +176,7 @@ class SealDropClient(
 
     fun getSendMetadata(fileId: String): SendMetadataResponse {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/metadata")
+            .url(apiUrl("api", "send", fileId, "metadata"))
             .get()
             .build()
         return executeJson(req)
@@ -135,7 +184,7 @@ class SealDropClient(
 
     fun <T> downloadSendBlob(fileId: String, consumer: (InputStream) -> T): T {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/blob")
+            .url(apiUrl("api", "send", fileId, "blob"))
             .get()
             .build()
         return executeStream(req, consumer)
@@ -143,8 +192,8 @@ class SealDropClient(
 
     fun getSendStatus(fileId: String, deleteToken: String): SendStatusResponse {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId/status")
-            .header(HEADER_DELETE_TOKEN, deleteToken)
+            .url(apiUrl("api", "send", fileId, "status"))
+            .header(HEADER_DELETE_TOKEN, validateHeaderValue(deleteToken, "Delete token"))
             .get()
             .build()
         return executeJson(req)
@@ -152,8 +201,8 @@ class SealDropClient(
 
     fun deleteSend(fileId: String, deleteToken: String) {
         val req = Request.Builder()
-            .url("$origin/api/send/$fileId")
-            .header(HEADER_DELETE_TOKEN, deleteToken)
+            .url(apiUrl("api", "send", fileId))
+            .header(HEADER_DELETE_TOKEN, validateHeaderValue(deleteToken, "Delete token"))
             .delete()
             .build()
         executeEmpty(req)
@@ -165,7 +214,7 @@ class SealDropClient(
         plusToken: String? = null,
     ): ReceiveInitResponse {
         val req = Request.Builder()
-            .url("$origin/api/receive/init")
+            .url(apiUrl("api", "receive", "init"))
             .applyGrantHeaders(authGrant)
             .applyPlusHeader(plusToken)
             .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
@@ -175,7 +224,7 @@ class SealDropClient(
 
     fun getReceiveSession(dropId: String): ReceiveSessionResponse {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId")
+            .url(apiUrl("api", "receive", dropId))
             .get()
             .build()
         return executeJson(req)
@@ -187,7 +236,7 @@ class SealDropClient(
         plusToken: String? = null,
     ): ReceiveFileInitResponse {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId/files/init")
+            .url(apiUrl("api", "receive", dropId, "files", "init"))
             .applyPlusHeader(plusToken)
             .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
             .build()
@@ -196,7 +245,7 @@ class SealDropClient(
 
     fun uploadReceivePart(dropId: String, receivedFileId: String, partIndex: Int, partFile: File) {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId/files/$receivedFileId/part/$partIndex")
+            .url(apiUrl("api", "receive", dropId, "files", receivedFileId, "part", partIndex.toString()))
             .put(partFile.asRequestBody(OCTET_MEDIA))
             .build()
         executeEmpty(req)
@@ -204,7 +253,7 @@ class SealDropClient(
 
     fun completeReceiveFile(dropId: String, receivedFileId: String) {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId/files/$receivedFileId/complete")
+            .url(apiUrl("api", "receive", dropId, "files", receivedFileId, "complete"))
             .put(EMPTY_BODY)
             .build()
         executeEmpty(req)
@@ -212,7 +261,7 @@ class SealDropClient(
 
     fun getOwnerFiles(dropId: String): OwnerFilesResponse {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId/owner/files")
+            .url(apiUrl("api", "receive", dropId, "owner", "files"))
             .get()
             .build()
         return executeJson(req)
@@ -220,7 +269,7 @@ class SealDropClient(
 
     fun <T> downloadOwnerFileBlob(dropId: String, receivedFileId: String, consumer: (InputStream) -> T): T {
         val req = Request.Builder()
-            .url("$origin/api/receive/$dropId/owner/files/$receivedFileId/blob")
+            .url(apiUrl("api", "receive", dropId, "owner", "files", receivedFileId, "blob"))
             .get()
             .build()
         return executeStream(req, consumer)
@@ -228,7 +277,7 @@ class SealDropClient(
 
     fun createOpenLink(body: CreateOpenLinkRequest): CreateOpenLinkResponse {
         val req = Request.Builder()
-            .url("$origin/api/open-links")
+            .url(apiUrl("api", "open-links"))
             .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
             .build()
         return executeJson(req)
@@ -236,7 +285,7 @@ class SealDropClient(
 
     fun getOpenLink(handoffId: String): OpenLinkResponse {
         val req = Request.Builder()
-            .url("$origin/api/open-links/$handoffId")
+            .url(apiUrl("api", "open-links", handoffId))
             .get()
             .build()
         return executeJson(req)
@@ -244,35 +293,48 @@ class SealDropClient(
 
     fun consumeOpenLink(handoffId: String) {
         val req = Request.Builder()
-            .url("$origin/api/open-links/$handoffId/consume")
+            .url(apiUrl("api", "open-links", handoffId, "consume"))
             .post(EMPTY_BODY)
             .build()
         executeEmpty(req)
     }
 
-    private inline fun <reified T> executeJson(req: Request): T {
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw toApiException(resp)
-            return json.decodeFromString(resp.body.string())
+    private fun <T> executeTracked(req: Request, block: (Response) -> T): T {
+        val call = http.newCall(req)
+        activeCalls.add(call)
+        return try {
+            call.execute().use(block)
+        } finally {
+            activeCalls.remove(call)
         }
     }
+
+    private inline fun <reified T> executeJson(req: Request): T =
+        executeTracked(req) { resp ->
+            if (!resp.isSuccessful) throw toApiException(resp)
+            json.decodeFromString(resp.body.string())
+        }
 
     private fun executeEmpty(req: Request) {
-        http.newCall(req).execute().use { resp ->
+        executeTracked(req) { resp ->
             if (!resp.isSuccessful) throw toApiException(resp)
         }
     }
 
-    private fun <T> executeStream(req: Request, consumer: (InputStream) -> T): T {
-        http.newCall(req).execute().use { resp ->
+    private fun <T> executeStream(req: Request, consumer: (InputStream) -> T): T =
+        executeTracked(req) { resp ->
             if (!resp.isSuccessful) throw toApiException(resp)
-            return resp.body.byteStream().use(consumer)
+            resp.body.byteStream().use(consumer)
         }
-    }
 
     private fun toApiException(resp: Response): SealDropApiException {
         val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull()
-        val rawBody = runCatching { resp.body.string() }.getOrDefault("")
+        val rawBody = runCatching {
+            val source = resp.body.source()
+            source.request(MAX_ERROR_BODY_BYTES)
+            val len = minOf(source.buffer.size, MAX_ERROR_BODY_BYTES)
+            source.buffer.clone().readUtf8(len)
+        }.getOrDefault("")
         val parsedError = runCatching { json.decodeFromString<ErrorBody>(rawBody).error }.getOrNull()
         return SealDropApiException(
             statusCode = resp.code,
@@ -284,8 +346,8 @@ class SealDropClient(
 
     private fun Request.Builder.applyGrantHeaders(grant: BrowserAuthGrant?): Request.Builder = apply {
         if (grant != null) {
-            header(HEADER_UPLOAD_GRANT, grant.grantId)
-            header(HEADER_DEVICE_SECRET, grant.deviceSecret)
+            header(HEADER_UPLOAD_GRANT, validateHeaderValue(grant.grantId, "Upload grant"))
+            header(HEADER_DEVICE_SECRET, validateHeaderValue(grant.deviceSecret, "Device secret"))
         }
     }
 
@@ -293,7 +355,7 @@ class SealDropClient(
 
     private fun Request.Builder.applyPlusHeader(plusToken: String?): Request.Builder = apply {
         if (!plusToken.isNullOrBlank()) {
-            header(HEADER_PLUS_TOKEN, plusToken.trim())
+            header(HEADER_PLUS_TOKEN, validateHeaderValue(plusToken, "Plus token"))
         }
     }
 
@@ -304,6 +366,7 @@ class SealDropClient(
         const val HEADER_DEVICE_SECRET = "X-CLI-Device-Secret"
         const val HEADER_PLUS_TOKEN = "X-SealDrop-Plus-Token"
 
+        private const val MAX_ERROR_BODY_BYTES = 64L * 1024L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
         private val EMPTY_BODY = ByteArray(0).toRequestBody(null)

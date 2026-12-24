@@ -62,6 +62,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
@@ -218,7 +219,11 @@ fun SealGlassTextField(
                 ),
                 cursorBrush = SolidColor(tint),
                 visualTransformation = if (masked) DotMaskTransformation else VisualTransformation.None,
-                keyboardOptions = keyboardOptions,
+                keyboardOptions = if (masked && keyboardOptions == KeyboardOptions.Default) {
+                    KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                } else {
+                    keyboardOptions
+                },
                 keyboardActions = keyboardActions,
                 modifier = Modifier
                     .fillMaxWidth()

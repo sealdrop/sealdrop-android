@@ -33,6 +33,8 @@ sealed class SealDropLink {
 
 object SealDropLinks {
     private val HEX_ID = Regex("^[a-f0-9]{16,64}$", RegexOption.IGNORE_CASE)
+    private val SAFE_TOKEN = Regex("^[A-Za-z0-9._~-]+$")
+    private val LOCAL_DEV_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
     private val KEY_PARAM = Regex("[#&]key=([^&]+)")
     private val AC_PARAM = Regex("[#&]ac=1(&|$)")
     private val DELETE_TOKEN_PARAM = Regex("[#&]token=([^&]+)")
@@ -63,6 +65,8 @@ object SealDropLinks {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "https" && scheme != "http") return null
         val host = uri.host ?: return null
+        if (scheme == "http" && host.lowercase() !in LOCAL_DEV_HOSTS) return null
+        if (uri.port != -1 && uri.port !in 1..65535) return null
         val portPart = if (uri.port > 0) ":${uri.port}" else ""
         val origin = "$scheme://$host$portPart"
         val segments = (uri.rawPath ?: "").trim('/').split('/').filter { it.isNotEmpty() }
@@ -73,6 +77,7 @@ object SealDropLinks {
             val fileId = segments[1]
             if (!HEX_ID.matches(fileId)) return null
             val token = DELETE_TOKEN_PARAM.find(hash)?.groupValues?.get(1) ?: return null
+            if (!SAFE_TOKEN.matches(token)) return null
             return SealDropLink.Delete(origin, fileId, token)
         }
 

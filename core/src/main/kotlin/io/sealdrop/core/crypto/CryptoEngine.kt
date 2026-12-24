@@ -37,6 +37,24 @@ object CryptoEngine {
 
     fun randomBytes(length: Int): ByteArray = ByteArray(length).also { secureRandom.nextBytes(it) }
 
+    fun fillRandom(dest: ByteArray, offset: Int = 0, length: Int = dest.size - offset) {
+        if (offset == 0 && length == dest.size) {
+            secureRandom.nextBytes(dest)
+            return
+        }
+        val scratch = ByteArray(minOf(length, 64 * 1024))
+        var pos = offset
+        var remaining = length
+        while (remaining > 0) {
+            val take = minOf(remaining, scratch.size)
+            secureRandom.nextBytes(scratch)
+            scratch.copyInto(dest, pos, 0, take)
+            pos += take
+            remaining -= take
+        }
+        scratch.fill(0)
+    }
+
     fun generateFileKey(): ByteArray = randomBytes(KEY_BYTES)
 
     fun generateIv(): ByteArray = randomBytes(IV_BYTES)
@@ -60,14 +78,23 @@ object CryptoEngine {
         key: ByteArray,
         iv: ByteArray,
         aad: ByteArray? = null,
+    ): ByteArray = decryptAesGcm(ciphertext, 0, ciphertext.size, key, iv, aad)
+
+    fun decryptAesGcm(
+        ciphertext: ByteArray,
+        offset: Int,
+        length: Int,
+        key: ByteArray,
+        iv: ByteArray,
+        aad: ByteArray? = null,
     ): ByteArray {
         require(key.size == KEY_BYTES) { "AES-256 key must be 32 bytes" }
         require(iv.size == IV_BYTES) { "GCM IV must be 12 bytes" }
-        require(ciphertext.size >= GCM_TAG_BYTES) { "ciphertext too short" }
+        require(offset >= 0 && length >= GCM_TAG_BYTES && offset + length <= ciphertext.size) { "ciphertext too short" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         if (aad != null) cipher.updateAAD(aad)
-        return cipher.doFinal(ciphertext)
+        return cipher.doFinal(ciphertext, offset, length)
     }
 
     fun encryptMetadata(meta: FileMetadata, key: ByteArray, iv: ByteArray): ByteArray {

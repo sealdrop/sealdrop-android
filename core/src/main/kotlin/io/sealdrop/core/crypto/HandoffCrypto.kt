@@ -42,6 +42,7 @@ object HandoffCrypto {
         if (stripped.length != ID_LENGTH + SECRET_DIGITS) return null
         val id = stripped.substring(0, ID_LENGTH)
         val secret = stripped.substring(ID_LENGTH)
+        if (!id.all { it in ID_ALPHABET }) return null
         if (!secret.all { it.isDigit() }) return null
         return HandoffCode(id, secret)
     }
@@ -81,10 +82,13 @@ object HandoffCrypto {
         kdfSalt: String,
         kdfIterations: Int,
     ): String {
+        require(kdfIterations == HANDOFF_KDF_ITERATIONS) {
+            "Unsupported handoff KDF iteration count."
+        }
         val salt = Base64Url.decode(kdfSalt)
         val iv = Base64Url.decode(payloadIv)
         val ct = Base64Url.decode(encryptedPayload)
-        val key = deriveHandoffKey(secret, salt, kdfIterations)
+        val key = deriveHandoffKey(secret, salt, HANDOFF_KDF_ITERATIONS)
         return CryptoEngine.decryptAesGcm(ct, key, iv).toString(Charsets.UTF_8)
     }
 }

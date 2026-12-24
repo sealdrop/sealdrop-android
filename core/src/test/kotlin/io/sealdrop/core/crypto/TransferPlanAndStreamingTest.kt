@@ -104,6 +104,67 @@ class TransferPlanAndStreamingTest {
         assertEquals("xwing-v1.abc", owner.privateKeyFragment)
 
         assertNull(SealDropLinks.parse("ftp://sealdrop.io/s/$id#key=${Base64Url.encode(key)}"))
+        assertNull(SealDropLinks.parse("http://sealdrop.io/s/$id#key=${Base64Url.encode(key)}"))
+        assertNull(SealDropLinks.parse("https://sealdrop.io:99999/s/$id#key=${Base64Url.encode(key)}"))
+        assertNull(SealDropLinks.parse("https://sealdrop.io:0/s/$id#key=${Base64Url.encode(key)}"))
+        assertNull(SealDropLinks.parse("https://sealdrop.io/s/$id/delete#token=bad\ntok"))
+        assertNotNull(SealDropLinks.parse("http://127.0.0.1:8787/s/$id#key=${Base64Url.encode(key)}"))
         assertNotNull(HandoffCrypto.parseHandoffCode("a7kp2m-482-913-774"))
+        assertNull(HandoffCrypto.parseHandoffCode("../../123456789"))
+    }
+
+    @Test
+    fun `streaming hash matches encryptChunkRange and enforces metadata and handoff bounds`() {
+        val rng = Random(99L)
+        val data = ByteArray(150_000).also { rng.nextBytes(it) } // spans >2 64 KiB read blocks
+        val key = CryptoEngine.generateFileKey()
+        val baseIv = CryptoEngine.generateIv()
+        val chunkSize = 65_536 + 1024 // forces non-64K boundary
+        val shaStreaming = StreamingCrypto.computeChainedSha256(
+            ByteArrayInputStream(data),
+            data.size.toLong(),
+            chunkSizeBytes = chunkSize,
+        )
+        val plan = UploadPlan.create(data.size.toLong(), PaddingLevel.ENHANCED, chunkSizeBytes = chunkSize)
+        val hasher = ChainedHasher()
+        val encOut = ByteArrayOutputStream()
+        StreamingCrypto.encryptChunkRange(
+            input = ByteArrayInputStream(data),
+            output = encOut,
+            plan = plan,
+            chunkRange = 0 until plan.chunkCount,
+            key = key,
+            baseIv = baseIv,
+            hasher = hasher,
+        )
+        assertEquals(shaStreaming, Base64Url.encode(hasher.digest()!!))
+
+        val dlPlan = DownloadPlan.fromMetadata(
+            FileMetadata("big.bin", "application/octet-stream", data.size.toLong(), "stream-v1", chunkSize, plan.chunkCount, paddedSizeBytes = plan.paddedSizeBytes, sha256 = shaStreaming),
+        )
+        val decOut = ByteArrayOutputStream()
+        val written = StreamingCrypto.decryptStream(ByteArrayInputStream(encOut.toByteArray()), decOut, dlPlan, key, baseIv, shaStreaming)
+        assertEquals(data.size.toLong(), written)
+        assertArrayEquals(data, decOut.toByteArray())
+
+        // Cancellation hook stops streaming work
+        var calls = 0
+        assertTrue(
+            runCatching {
+                StreamingCrypto.computeChainedSha256(ByteArrayInputStream(data), data.size.toLong(), chunkSize) {
+                    if (++calls >= 2) throw IllegalStateException("cancelled")
+                }
+            }.isFailure,
+        )
+
+        // DownloadPlan rejects oversized chunkSizeBytes, excessive paddedSizeBytes, and overflow
+        assertTrue(runCatching { DownloadPlan.fromMetadata(FileMetadata("x", "a/b", 100L, chunkSizeBytes = 50_000_000, chunkCount = 1)) }.isFailure)
+        assertTrue(runCatching { DownloadPlan.fromMetadata(FileMetadata("x", "a/b", 100L, chunkSizeBytes = 4096, chunkCount = 100_000, paddedSizeBytes = 200_000_000L)) }.isFailure)
+        assertTrue(runCatching { DownloadPlan.fromMetadata(FileMetadata("x", "a/b", 3_000_000_000L, chunkSizeBytes = 1)) }.isFailure)
+
+        // Handoff KDF iteration count must match fixed constant
+        val enc = HandoffCrypto.encryptHandoffUrl("https://sealdrop.io/s/0123456789abcdef0123456789abcdef")
+        assertTrue(runCatching { HandoffCrypto.decryptHandoffUrl(enc.secret, enc.encryptedPayload, enc.payloadIv, enc.kdfSalt, 2_000_000) }.isFailure)
+        assertTrue(runCatching { HandoffCrypto.decryptHandoffUrl(enc.secret, enc.encryptedPayload, enc.payloadIv, enc.kdfSalt, 0) }.isFailure)
     }
 }

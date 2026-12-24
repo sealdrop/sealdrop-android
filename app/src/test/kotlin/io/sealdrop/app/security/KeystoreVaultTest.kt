@@ -11,6 +11,7 @@ import java.nio.file.Files
 
 private class InMemoryAesCipher : VaultCipher {
     private val key = CryptoEngine.generateFileKey()
+    var keyDeleted = false
 
     override fun encrypt(plaintext: ByteArray): ByteArray {
         val iv = CryptoEngine.generateIv()
@@ -22,6 +23,10 @@ private class InMemoryAesCipher : VaultCipher {
         val iv = blob.copyOfRange(0, 12)
         val ct = blob.copyOfRange(12, blob.size)
         return CryptoEngine.decryptAesGcm(ct, key, iv)
+    }
+
+    override fun deleteKey() {
+        keyDeleted = true
     }
 }
 
@@ -65,18 +70,24 @@ class KeystoreVaultTest {
             vault.addDrop(entry)
             vault.renameDrop(entry.dropId, "Client docs")
             vault.addSend(sendRecord)
-            vault.updatePlusToken("  sdp_v1_test  ")
+            vault.updatePlusToken("  sdp_v1.test  ", "https://drop.example.com")
             vault.updateServerUrl("https://drop.example.com/")
             vault.updateFlagSecure(false)
 
             val reloaded = KeystoreVault(file, cipher)
+            assertFalse(reloaded.loadFailed.value)
             assertEquals(1, reloaded.state.value.drops.size)
             assertEquals("Client docs", reloaded.state.value.drops.first().label)
             assertEquals(1, reloaded.state.value.recentSends.size)
             assertEquals("report.pdf", reloaded.state.value.recentSends.first().filename)
-            assertEquals("sdp_v1_test", reloaded.state.value.plusToken)
+            assertEquals("sdp_v1.test", reloaded.state.value.plusToken)
+            assertEquals("https://drop.example.com", reloaded.state.value.plusTokenOrigin)
             assertEquals("https://drop.example.com", reloaded.state.value.serverUrl)
             assertFalse(reloaded.state.value.flagSecure)
+
+            reloaded.updateServerUrl("https://other.example.com")
+            assertNull(reloaded.state.value.plusToken)
+            assertNull(reloaded.state.value.plusTokenOrigin)
 
             reloaded.removeSend(sendRecord.fileId)
             assertTrue(reloaded.state.value.recentSends.isEmpty())
@@ -101,15 +112,29 @@ class KeystoreVaultTest {
     }
 
     @Test
-    fun corruptedVaultFallsBackToEmptyState() {
+    fun corruptedVaultSetsLoadFailedAndRefusesOverwriteUntilWipe() {
         val dir = Files.createTempDirectory("sealdrop-vault-corrupt").toFile()
         try {
             val file = File(dir, "vault.bin")
-            file.writeBytes(ByteArray(40) { 0x42 })
-            val vault = KeystoreVault(file, InMemoryAesCipher())
+            val original = ByteArray(40) { 0x42 }
+            file.writeBytes(original)
+            val cipher = InMemoryAesCipher()
+            val vault = KeystoreVault(file, cipher)
+            assertTrue(vault.loadFailed.value)
             assertTrue(vault.state.value.drops.isEmpty())
             assertTrue(vault.state.value.recentSends.isEmpty())
             assertEquals("https://sealdrop.io", vault.state.value.serverUrl)
+
+            val overwriteFailed = runCatching { vault.updateFlagSecure(false) }.isFailure
+            assertTrue(overwriteFailed)
+            assertTrue(file.readBytes().contentEquals(original))
+
+            vault.wipeAll()
+            assertTrue(cipher.keyDeleted)
+            assertFalse(vault.loadFailed.value)
+            assertFalse(file.exists())
+            vault.updateFlagSecure(false)
+            assertTrue(file.exists())
         } finally {
             dir.deleteRecursively()
         }

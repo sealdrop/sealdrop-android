@@ -27,7 +27,8 @@ class SealDropClientTest {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/api/cli/config") { ex ->
             capturedHeaders["plus"] = ex.requestHeaders.getFirst("X-SealDrop-Plus-Token") ?: ""
-            val body = """{"upload_authorization_required":true,"verification_url":"https://sealdrop.io/cli/authorize","max_file_size_bytes":2147483648,"free_max_file_size_bytes":2147483648,"plus_active":false}""".toByteArray()
+            val port = server.address.port
+            val body = """{"upload_authorization_required":true,"verification_url":"http://127.0.0.1:$port/cli/authorize","max_file_size_bytes":2147483648,"free_max_file_size_bytes":2147483648,"plus_active":false}""".toByteArray()
             ex.responseHeaders.add("Content-Type", "application/json")
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
@@ -169,5 +170,22 @@ class SealDropClientTest {
         assertEquals("A7KP2M", created.handoffId)
         client.consumeOpenLink("A7KP2M")
         assertTrue(CryptoEngine.encryptMetadata(FileMetadata("a", "text/plain", 1), CryptoEngine.generateFileKey(), CryptoEngine.generateIv()).isNotEmpty())
+    }
+
+    @Test
+    fun `rejects untrusted verificationUrl, control chars in headers, and supports cancelAll`() {
+        val (nonce, secret) = client.newAuthNonce()
+        val crossOrigin = CliConfigResponse(
+            uploadAuthorizationRequired = true,
+            verificationUrl = "https://evil.example/cli/authorize",
+            maxFileSizeBytes = 2L * 1024 * 1024 * 1024,
+        )
+        assertTrue(runCatching { client.buildBrowserAuthUrl(crossOrigin, nonce, secret, 100L, "open-once") }.isFailure)
+
+        val intentScheme = crossOrigin.copy(verificationUrl = "intent://evil/#Intent;end")
+        assertTrue(runCatching { client.buildBrowserAuthUrl(intentScheme, nonce, secret, 100L, "open-once") }.isFailure)
+
+        assertTrue(runCatching { client.getPlusStatus("sdp_v1.bad\ntoken") }.isFailure)
+        client.cancelAll()
     }
 }

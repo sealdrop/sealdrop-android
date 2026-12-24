@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -47,6 +48,7 @@ data class VaultSendRecord(
 data class VaultState(
     val serverUrl: String = SealDropClient.DEFAULT_BASE_URL,
     val plusToken: String? = null,
+    val plusTokenOrigin: String? = null,
     val flagSecure: Boolean = true,
     val rememberRecentSends: Boolean = true,
     val drops: List<VaultDropEntry> = emptyList(),
@@ -56,6 +58,7 @@ data class VaultState(
 interface VaultCipher {
     fun encrypt(plaintext: ByteArray): ByteArray
     fun decrypt(blob: ByteArray): ByteArray
+    fun deleteKey() {}
 }
 
 class AndroidKeyStoreCipher(
@@ -100,6 +103,15 @@ class AndroidKeyStoreCipher(
         return cipher.doFinal(ciphertext)
     }
 
+    override fun deleteKey() {
+        runCatching {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(keyAlias)) {
+                ks.deleteEntry(keyAlias)
+            }
+        }
+    }
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val DEFAULT_KEY_ALIAS = "sealdrop_vault_v1"
@@ -121,29 +133,57 @@ class KeystoreVault(
     }
 
     private val lock = Any()
+    private val _loadFailed = MutableStateFlow(false)
+    val loadFailed: StateFlow<Boolean> = _loadFailed.asStateFlow()
+
     private val _state = MutableStateFlow(load())
     val state: StateFlow<VaultState> = _state.asStateFlow()
 
     fun load(): VaultState = synchronized(lock) {
-        if (!vaultFile.exists()) return VaultState()
-        return runCatching {
-            val decrypted = cipher.decrypt(vaultFile.readBytes())
-            json.decodeFromString<VaultState>(decrypted.toString(Charsets.UTF_8))
-        }.getOrElse { VaultState() }
+        if (!vaultFile.exists()) {
+            _loadFailed.value = false
+            return VaultState()
+        }
+        var decrypted: ByteArray? = null
+        return try {
+            decrypted = cipher.decrypt(vaultFile.readBytes())
+            val parsed = json.decodeFromString<VaultState>(decrypted.toString(Charsets.UTF_8))
+            _loadFailed.value = false
+            parsed
+        } catch (_: Throwable) {
+            _loadFailed.value = true
+            VaultState()
+        } finally {
+            decrypted?.fill(0)
+        }
     }
 
     fun save(next: VaultState) = synchronized(lock) {
+        if (_loadFailed.value && vaultFile.exists()) {
+            throw IllegalStateException("Encrypted vault could not be unlocked. Wipe vault in Settings to reset.")
+        }
         val parent = vaultFile.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         val encoded = json.encodeToString(next).toByteArray(Charsets.UTF_8)
-        val encrypted = cipher.encrypt(encoded)
-        val tmp = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
-        tmp.writeBytes(encrypted)
-        if (!tmp.renameTo(vaultFile)) {
-            vaultFile.writeBytes(encrypted)
-            tmp.delete()
+        try {
+            val encrypted = cipher.encrypt(encoded)
+            val tmp = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(encrypted)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(vaultFile)) {
+                FileOutputStream(vaultFile).use { out ->
+                    out.write(encrypted)
+                    out.fd.sync()
+                }
+                tmp.delete()
+            }
+            _loadFailed.value = false
+            _state.value = next
+        } finally {
+            encoded.fill(0)
         }
-        _state.value = next
     }
 
     fun addDrop(entry: VaultDropEntry) = synchronized(lock) {
@@ -196,12 +236,27 @@ class KeystoreVault(
     }
 
     fun updateServerUrl(url: String) = synchronized(lock) {
-        save(_state.value.copy(serverUrl = url.trim().trimEnd('/')))
+        val normalized = url.trim().trimEnd('/')
+        val current = _state.value
+        val keepToken = current.plusToken != null &&
+            (current.plusTokenOrigin ?: current.serverUrl).trimEnd('/') == normalized
+        save(
+            current.copy(
+                serverUrl = normalized,
+                plusToken = if (keepToken) current.plusToken else null,
+                plusTokenOrigin = if (keepToken) normalized else null,
+            ),
+        )
     }
 
-    fun updatePlusToken(token: String?) = synchronized(lock) {
+    fun updatePlusToken(token: String?, origin: String? = null) = synchronized(lock) {
         val normalized = token?.trim()?.takeIf { it.isNotEmpty() }
-        save(_state.value.copy(plusToken = normalized))
+        val normalizedOrigin = if (normalized != null) {
+            (origin ?: _state.value.serverUrl).trim().trimEnd('/')
+        } else {
+            null
+        }
+        save(_state.value.copy(plusToken = normalized, plusTokenOrigin = normalizedOrigin))
     }
 
     fun updateFlagSecure(enabled: Boolean) = synchronized(lock) {
@@ -212,6 +267,8 @@ class KeystoreVault(
         if (vaultFile.exists()) vaultFile.delete()
         val tmp = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
         if (tmp.exists()) tmp.delete()
+        cipher.deleteKey()
+        _loadFailed.value = false
         _state.value = VaultState()
     }
 

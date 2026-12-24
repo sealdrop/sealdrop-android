@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
@@ -30,6 +33,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +63,7 @@ import io.sealdrop.app.theme.SealCard
 import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealSectionLabel
+import io.sealdrop.app.theme.SealStatusBanner
 import io.sealdrop.app.transfer.ProtectionMode
 import io.sealdrop.app.transfer.SendOutcome
 
@@ -71,8 +77,12 @@ fun SendResultModalSheet(
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
     val handoff by viewModel.sendHandoff.collectAsState()
     val handoffBusy by viewModel.sendHandoffBusy.collectAsState()
+    val feedback by viewModel.sendResultFeedback.collectAsState()
     var qrPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden },
+    )
 
     val (protIcon, protLabel, protTint) = when (outcome.protectionMode) {
         ProtectionMode.ACCESS_CODE -> Triple(Icons.Rounded.Key, "Access code", SealColors.Indigo)
@@ -81,14 +91,17 @@ fun SendResultModalSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { viewModel.dismissSendResult(resetForAnother = true) },
+        onDismissRequest = { /* require explicit Done / Send another file to avoid losing access code */ },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = SealColors.BgDeep,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -103,6 +116,10 @@ fun SendResultModalSheet(
                 TextButton(onClick = { viewModel.dismissSendResult(resetForAnother = true) }) {
                     Text("Done", color = SealColors.Accent, fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            feedback?.let { msg ->
+                SealStatusBanner(Icons.Rounded.ErrorOutline, msg, SealColors.Cyan)
             }
 
             SealCompletionEmblem(color = SealColors.Success, size = 88.dp)
@@ -154,7 +171,7 @@ fun SendResultModalSheet(
                 link = outcome.shareUrl,
                 icon = Icons.Rounded.Link,
                 context = context,
-                onCopied = { viewModel.showMessage(copiedMessage) },
+                onCopied = { viewModel.showSendResultFeedback(copiedMessage) },
             )
 
             // 10-minute Handoff code generator card
@@ -220,7 +237,7 @@ fun SendResultModalSheet(
                             label = "Handoff code",
                             tint = SealColors.Cyan,
                             context = context,
-                            onCopied = { viewModel.showMessage(copiedMessage) },
+                            onCopied = { viewModel.showSendResultFeedback(copiedMessage) },
                         )
                     }
                 }
@@ -248,7 +265,7 @@ fun SendResultModalSheet(
                             label = "Access code",
                             tint = SealColors.Indigo,
                             context = context,
-                            onCopied = { viewModel.showMessage(copiedMessage) },
+                            onCopied = { viewModel.showSendResultFeedback(copiedMessage) },
                         )
                     }
                 }
@@ -261,7 +278,7 @@ fun SendResultModalSheet(
                     icon = Icons.Rounded.DeleteForever,
                     context = context,
                     isWarning = true,
-                    onCopied = { viewModel.showMessage(copiedMessage) },
+                    onCopied = { viewModel.showSendResultFeedback(copiedMessage) },
                 )
             }
 

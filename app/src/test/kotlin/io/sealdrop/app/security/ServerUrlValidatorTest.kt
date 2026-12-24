@@ -21,6 +21,8 @@ class ServerUrlValidatorTest {
         assertTrue(ServerUrlValidator.normalize("https://user:pass@sealdrop.io").isFailure)
         assertTrue(ServerUrlValidator.normalize("https://sealdrop.io?foo=bar").isFailure)
         assertTrue(ServerUrlValidator.normalize("ftp://sealdrop.io").isFailure)
+        assertTrue(ServerUrlValidator.normalize("https://sealdrop.io:99999").isFailure)
+        assertTrue(ServerUrlValidator.normalize("https://sealdrop.io:0").isFailure)
         assertTrue(ServerUrlValidator.normalize("").isFailure)
     }
 }

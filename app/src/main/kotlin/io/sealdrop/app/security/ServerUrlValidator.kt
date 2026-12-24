@@ -30,6 +30,9 @@ object ServerUrlValidator {
         if (scheme != "https" && scheme != "http") {
             return Result.failure(IllegalArgumentException("Only https:// (or local dev http://) is allowed."))
         }
+        if (uri.port != -1 && uri.port !in 1..65535) {
+            return Result.failure(IllegalArgumentException("Invalid port in server URL."))
+        }
         val portPart = if (uri.port > 0) ":${uri.port}" else ""
         return Result.success("$scheme://$host$portPart")
     }

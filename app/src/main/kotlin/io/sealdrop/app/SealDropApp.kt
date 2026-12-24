@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import io.sealdrop.app.security.KeystoreVault
 import io.sealdrop.app.transfer.TransferManager
+import io.sealdrop.core.api.SealDropClient
+import okhttp3.OkHttpClient
+import java.util.concurrent.Executors
 
 class SealDropApp : Application() {
     lateinit var vault: KeystoreVault
@@ -13,11 +16,18 @@ class SealDropApp : Application() {
     lateinit var transferManager: TransferManager
         private set
 
+    val httpClient: OkHttpClient by lazy { SealDropClient.defaultHttpClient() }
+
     override fun onCreate() {
         super.onCreate()
         vault = KeystoreVault.create(this)
         transferManager = TransferManager(this)
         createNotificationChannel()
+        val cleanupExec = Executors.newSingleThreadExecutor()
+        cleanupExec.execute {
+            runCatching { transferManager.cleanupStaleCacheFiles() }
+            cleanupExec.shutdown()
+        }
     }
 
     private fun createNotificationChannel() {

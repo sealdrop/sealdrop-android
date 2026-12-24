@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
 
 object SealColors {
@@ -361,6 +362,7 @@ fun SealChip(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -493,7 +495,7 @@ fun MorphingCopyButton(
     context: Context,
     onCopied: (() -> Unit)? = null,
 ) {
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember(textToCopy) { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val activeTint by animateColorAsState(
         targetValue = if (copied) SealColors.Success else tint,
@@ -608,9 +610,10 @@ fun SubtleDivider() {
 
 object Formatters {
     fun formatBytes(bytes: Long): String {
-        if (bytes < 1024L) return "$bytes B"
+        val clamped = bytes.coerceAtLeast(0L)
+        if (clamped < 1024L) return "$clamped B"
         val units = arrayOf("KB", "MB", "GB", "TB")
-        var value = bytes.toDouble() / 1024.0
+        var value = clamped.toDouble() / 1024.0
         var unitIdx = 0
         while (value >= 1024.0 && unitIdx < units.lastIndex) {
             value /= 1024.0
@@ -623,7 +626,9 @@ object Formatters {
         if (id.length > 10) "${id.take(6)}…${id.takeLast(4)}" else id
 
     fun relativeExpiry(isoString: String): String {
-        val instant = runCatching { Instant.parse(isoString) }.getOrNull() ?: return isoString
+        val instant = runCatching { OffsetDateTime.parse(isoString).toInstant() }
+            .getOrElse { runCatching { Instant.parse(isoString) }.getOrNull() }
+            ?: return isoString
         val seconds = Duration.between(Instant.now(), instant).seconds
         if (seconds <= 0L) return "Expired"
         val minutes = seconds / 60L
@@ -659,12 +664,14 @@ object SecureClipboard {
                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
         }
-        manager.setPrimaryClip(clip)
+        runCatching { manager.setPrimaryClip(clip) }
     }
 
-    fun readText(context: Context): String? {
+    fun readText(context: Context): String? = runCatching {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-        val item = manager.primaryClip?.getItemAt(0) ?: return null
-        return item.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-    }
+        val clip = manager.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        val item = clip.getItemAt(0) ?: return null
+        item.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 }

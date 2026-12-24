@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-23)
+
+- **API-26 guardrails:** Compile `:core` with `-Xjdk-release=8` and verify compiled debug + release APKs against Android `api-versions.xml` (`scripts/check-api-levels.py`) in CI.
+- **Security:** Scope SealDrop Plus tokens to their verified origin (never sent to third-party `/r/` drops or after server switch), validate `verification_url` origin/scheme, move secret notes out of `FileProvider` into wiped `secret_tmp/`, reject internal self-referential `ACTION_SEND` URIs, harden handoff code validation & fixed KDF iterations, reject invalid ports / remote cleartext links, and disable IME autocorrect/dictionary learning on secret fields.
+- **Vault & transfers:** Refuse overwriting an unreadable vault (surface recovery banner + delete Keystore alias on wipe), run transfers on app scope surviving Activity finishes, fix OkHttp/crypto cancellation & zombie transfer races, stream hashing/encryption in constant 64 KiB buffers, retry transient part uploads & auth polls, check free space, sweep stale cache files on startup, share a single `OkHttpClient`, move PBKDF2/X-Wing off Main thread, handle Android 15 `dataSync` `onTimeout`, and isolate per-file Owner Inbox decryption errors.
+- **UI, QR & pickers:** Fix CameraX `onDispose` blocking ANR/race and YUV stride decoding, guard picker/QR/clipboard crashes, prevent accidental dismissal of `SendResultModalSheet`, reset draft note/passphrase/access code after sending, add `imePadding()` + scrollable `SecretTextComposerSheet`, show inline sheet feedback, fix Android 8–9 `FileProvider` share grants, add Owner Inbox refresh, and wire unused `strings.xml` translations.
+
 ## 0.1.1 (2026-12-23)
 
 - Fix `NoSuchMethodError` (`URLEncoder.encode(String, Charset)`) on Android 8–12 (API 26–32) when launching browser verification for Send and Receive Drops.
