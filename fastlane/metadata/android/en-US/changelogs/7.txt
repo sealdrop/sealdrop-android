@@ -1,0 +1,1 @@
+- Add Personal Sealed Inbox, 1-tap cross-device pairing, /to/@domain DNS TXT resolution, and 100% FOSS passive arrival alerts.

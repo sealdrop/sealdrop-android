@@ -20,4 +20,20 @@
     <string name="receive_subtitle">Postkvantové schránky X-Wing pro soukromý příjem</string>
     <string name="open_subtitle">Dešifrování odkazů, kódů, QR nebo odvolání přenosu</string>
     <string name="settings_subtitle">Server, Plus token a zabezpečení zařízení</string>
+    <string name="inbox_section_title">Osobní zapečetěná schránka</string>
+    <string name="inbox_new_btn">+ Nová</string>
+    <string name="inbox_empty_hint">Opakovaně použitelný postkvantový odkaz, přes který vám kdokoli pošle šifrované soubory.</string>
+    <string name="inbox_status_paused">Pozastaveno</string>
+    <string name="inbox_status_active">Aktivní</string>
+    <string name="inbox_dns_verified">Ověřeno přes _sealdrop.%1$s</string>
+    <string name="inbox_dns_heading">Vlastní doména (DNS TXT)</string>
+    <string name="inbox_dns_hint">Přidejte TXT záznam na _sealdrop.vasedomena.cz:</string>
+    <string name="inbox_dns_copy">Kopírovat DNS TXT</string>
+    <string name="inbox_dns_copied">DNS TXT záznam zkopírován.</string>
+    <string name="inbox_dns_share">Sdílet: %1$s/to/@vasedomena.cz</string>
+    <string name="inbox_new_files_badge">+%1$d nové</string>
+    <string name="inbox_pair">Spárovat</string>
+    <string name="inbox_paired">Spárováno</string>
+    <string name="inbox_send_btn">Zašifrovat a poslat</string>
+    <string name="inbox_send_to_device">Poslat na zařízení</string>
 </resources>

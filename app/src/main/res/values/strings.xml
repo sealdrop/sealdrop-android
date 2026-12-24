@@ -20,4 +20,20 @@
     <string name="receive_subtitle">Post-quantum X-Wing encrypted inbox drops</string>
     <string name="open_subtitle">Decrypt links, handoff codes, QR, or revoke sends</string>
     <string name="settings_subtitle">Server, Plus token, and device security</string>
+    <string name="inbox_section_title">Personal Sealed Inbox</string>
+    <string name="inbox_new_btn">+ New</string>
+    <string name="inbox_empty_hint">Reusable post-quantum drop link anyone can use to send you encrypted files anytime.</string>
+    <string name="inbox_status_paused">Paused</string>
+    <string name="inbox_status_active">Active</string>
+    <string name="inbox_dns_verified">Verified via _sealdrop.%1$s</string>
+    <string name="inbox_dns_heading">Custom Domain (DNS TXT)</string>
+    <string name="inbox_dns_hint">Add a TXT record at _sealdrop.yourdomain.com:</string>
+    <string name="inbox_dns_copy">Copy DNS TXT</string>
+    <string name="inbox_dns_copied">DNS TXT record copied.</string>
+    <string name="inbox_dns_share">Share: %1$s/to/@yourdomain.com</string>
+    <string name="inbox_new_files_badge">+%1$d new</string>
+    <string name="inbox_pair">Pair</string>
+    <string name="inbox_paired">Paired</string>
+    <string name="inbox_send_btn">Encrypt &amp; send to inbox</string>
+    <string name="inbox_send_to_device">Send to Device</string>
 </resources>

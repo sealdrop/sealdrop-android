@@ -20,4 +20,20 @@
     <string name="receive_subtitle">Пост-квантни X-Wing сандачиња за приватен прием</string>
     <string name="open_subtitle">Дешифрирај врски, кодови, QR или отповикај испраќања</string>
     <string name="settings_subtitle">Сервер, Plus токен и безбедност на уредот</string>
+    <string name="inbox_section_title">Лично запечатено сандаче</string>
+    <string name="inbox_new_btn">+ Ново</string>
+    <string name="inbox_empty_hint">Повторлив постквантен линк преку кој секој може да ви испрати шифрирани датотеки.</string>
+    <string name="inbox_status_paused">Паузирано</string>
+    <string name="inbox_status_active">Активно</string>
+    <string name="inbox_dns_verified">Потврдено преку _sealdrop.%1$s</string>
+    <string name="inbox_dns_heading">Сопствен домен (DNS TXT)</string>
+    <string name="inbox_dns_hint">Додајте TXT запис на _sealdrop.vashdomen.mk:</string>
+    <string name="inbox_dns_copy">Копирај DNS TXT</string>
+    <string name="inbox_dns_copied">DNS TXT записот е копиран.</string>
+    <string name="inbox_dns_share">Сподели: %1$s/to/@vashdomen.mk</string>
+    <string name="inbox_new_files_badge">+%1$d нови</string>
+    <string name="inbox_pair">Спари</string>
+    <string name="inbox_paired">Спарено</string>
+    <string name="inbox_send_btn">Шифрирај и испрати</string>
+    <string name="inbox_send_to_device">Испрати до уред</string>
 </resources>

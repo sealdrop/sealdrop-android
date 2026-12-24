@@ -105,6 +105,9 @@ fun ReceiveScreen(
     val downloadingFileId by viewModel.downloadingFileId.collectAsState()
     val ownerInbox by viewModel.ownerInbox.collectAsState()
     val externalDrop by viewModel.externalDrop.collectAsState()
+    val personalInbox by viewModel.personalInboxState.collectAsState()
+    val externalInbox by viewModel.externalInboxState.collectAsState()
+    val unreadInboxCounts by viewModel.unreadInboxCounts.collectAsState()
     val dropHandoff by viewModel.dropHandoff.collectAsState()
     val dropHandoffBusyId by viewModel.dropHandoffBusyId.collectAsState()
     val lastDownload by viewModel.lastDownload.collectAsState()
@@ -115,6 +118,7 @@ fun ReceiveScreen(
     var pendingDeleteDropId by remember { mutableStateOf<String?>(null) }
     var renamingDrop by remember { mutableStateOf<VaultDropEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var showCreateInbox by remember { mutableStateOf(false) }
 
     val externalPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -143,6 +147,33 @@ fun ReceiveScreen(
                 onDismiss = viewModel::dismissLastDownload,
                 onMessage = viewModel::showMessage,
             )
+        }
+
+        // Mode 0: Personal Sealed Inbox upload (/to/<inboxId>) or owner management (/to/<inboxId>/owner)
+        externalInbox?.let { ext ->
+            val isPaired = vaultState.pairedTargets.any { it.inboxId == ext.inboxId }
+            ExternalInboxUploadCard(
+                state = ext,
+                isPaired = isPaired,
+                busy = busy,
+                viewModel = viewModel,
+                onRequestNotifications = onRequestNotifications,
+            )
+            Spacer(Modifier.height(16.dp))
+            return@Column
+        }
+
+        personalInbox?.let { owner ->
+            PersonalInboxOwnerCard(
+                state = owner,
+                downloadingFileId = downloadingFileId,
+                context = context,
+                viewModel = viewModel,
+                onShowQr = { title, link -> qrContent = title to link },
+                onRequestNotifications = onRequestNotifications,
+            )
+            Spacer(Modifier.height(16.dp))
+            return@Column
         }
 
         // Mode 1: Uploading into an external /r/<dropId> drop
@@ -348,6 +379,77 @@ fun ReceiveScreen(
             }
             Spacer(Modifier.height(16.dp))
             return@Column
+        }
+
+        // Personal Sealed Inbox section
+        SealCard(tint = SealColors.Cyan) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SealSectionLabel(stringResource(R.string.inbox_section_title), Icons.Rounded.Inbox, tint = SealColors.Cyan)
+                TextButton(onClick = { showCreateInbox = true }) {
+                    Text(stringResource(R.string.inbox_new_btn), color = SealColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+            }
+            if (vaultState.personalInboxes.isEmpty()) {
+                Text(
+                    stringResource(R.string.inbox_empty_hint),
+                    color = SealColors.TextTertiary,
+                    fontSize = 12.sp,
+                )
+            } else {
+                vaultState.personalInboxes.forEach { inbox ->
+                    val unread = unreadInboxCounts[inbox.inboxId] ?: 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .clickable { viewModel.openSavedPersonalInbox(inbox) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(inbox.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${if (inbox.isPaused) stringResource(R.string.inbox_status_paused) else stringResource(R.string.inbox_status_active)} · ${inbox.fingerprint.take(8)}…",
+                                color = if (inbox.isPaused) SealColors.WarningAmber else SealColors.TextTertiary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        if (unread > 0) {
+                            SealChip(stringResource(R.string.inbox_new_files_badge, unread), tint = SealColors.Success)
+                        } else if (inbox.pendingFileCount > 0) {
+                            SealChip("${inbox.pendingFileCount}", tint = SealColors.Cyan)
+                        }
+                        Icon(
+                            Icons.Rounded.QrCode2,
+                            contentDescription = "QR",
+                            tint = SealColors.Cyan,
+                            modifier = Modifier.size(20.dp).clickable { qrContent = inbox.displayName to inbox.publicUrl },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCreateInbox) {
+            CreatePersonalInboxDialog(
+                busy = busy,
+                onDismiss = { showCreateInbox = false },
+                onCreate = { name, pin ->
+                    showCreateInbox = false
+                    viewModel.createPersonalInbox(name, pin)
+                },
+                onImport = { link ->
+                    showCreateInbox = false
+                    viewModel.importPersonalInboxOwnerLinkFromText(link)
+                },
+            )
         }
 
         // Default Mode: Upload window card matching iOS ReceiveView

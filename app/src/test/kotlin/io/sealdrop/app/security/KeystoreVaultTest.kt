@@ -100,8 +100,41 @@ class KeystoreVaultTest {
             reloaded.removeDrop(entry.dropId)
             assertTrue(reloaded.state.value.drops.isEmpty())
 
+            val inboxEntry = VaultInboxEntry(
+                inboxId = "a".repeat(32),
+                displayName = "My Mac",
+                origin = "https://sealdrop.io",
+                publicKey = "pub",
+                fingerprint = "fp1234567890",
+                publicUrl = "https://sealdrop.io/to/${"a".repeat(32)}#fp=fp1234567890",
+                secretKeyFragment = "xwing-v1.sec",
+                ownerToken = "tok123",
+                ownerUrl = "https://sealdrop.io/to/${"a".repeat(32)}/owner#sk=xwing-v1.sec&ot=tok123",
+                createdAtEpochMs = 1_700_000_000_000L,
+            )
+            val targetEntry = VaultPairedTarget(
+                inboxId = "b".repeat(32),
+                displayName = "Studio Mac",
+                origin = "https://sealdrop.io",
+                publicKey = "pub2",
+                fingerprint = "fp_studio",
+                publicUrl = "https://sealdrop.io/to/${"b".repeat(32)}#fp=fp_studio",
+                pairedAtEpochMs = 1_700_000_000_000L,
+            )
+            reloaded.addOrUpdateInbox(inboxEntry)
+            reloaded.updateInboxMeta(inboxEntry.inboxId, displayName = "Work Mac", isPaused = true, pendingFileCount = 4)
+            reloaded.addOrUpdatePairedTarget(targetEntry)
+            assertEquals("Work Mac", reloaded.state.value.personalInboxes.first().displayName)
+            assertTrue(reloaded.state.value.personalInboxes.first().isPaused)
+            assertEquals(4, reloaded.state.value.personalInboxes.first().pendingFileCount)
+            assertEquals(1, reloaded.state.value.pairedTargets.size)
+            reloaded.removePairedTarget(targetEntry.inboxId)
+            assertTrue(reloaded.state.value.pairedTargets.isEmpty())
+
             reloaded.wipeAll()
             assertFalse(file.exists())
+            assertTrue(reloaded.state.value.personalInboxes.isEmpty())
+            assertTrue(reloaded.state.value.pairedTargets.isEmpty())
             assertNull(reloaded.state.value.plusToken)
             assertEquals("https://sealdrop.io", reloaded.state.value.serverUrl)
             assertTrue(reloaded.state.value.flagSecure)

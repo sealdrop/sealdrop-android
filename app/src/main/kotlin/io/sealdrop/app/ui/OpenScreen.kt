@@ -105,6 +105,9 @@ fun OpenScreen(
         parsedLink is SealDropLink.Send -> "Open download"
         parsedLink is SealDropLink.ReceiveDrop -> "Open drop"
         parsedLink is SealDropLink.Owner -> "Open owner inbox"
+        parsedLink is SealDropLink.InboxUpload -> "Send to Personal Inbox"
+        parsedLink is SealDropLink.InboxDomain -> "Send to Personal Inbox"
+        parsedLink is SealDropLink.InboxOwner -> "Open Personal Inbox"
         parsedLink is SealDropLink.Delete -> "Inspect revoke link"
         else -> "Open link"
     }
@@ -196,6 +199,9 @@ fun OpenScreen(
                     parsedLink is SealDropLink.Send -> Triple(Icons.Rounded.CheckCircle, "Download link — ready to open", SealColors.Success)
                     parsedLink is SealDropLink.ReceiveDrop -> Triple(Icons.Rounded.CheckCircle, "Receive drop link — ready to upload", SealColors.Success)
                     parsedLink is SealDropLink.Owner -> Triple(Icons.Rounded.CheckCircle, "Owner inbox link — ready to open", SealColors.Success)
+                    parsedLink is SealDropLink.InboxUpload -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox link — ready to send", SealColors.Success)
+                    parsedLink is SealDropLink.InboxDomain -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox domain (@${parsedLink.domain}) — ready to send", SealColors.Success)
+                    parsedLink is SealDropLink.InboxOwner -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox owner link — ready to open", SealColors.Success)
                     parsedLink is SealDropLink.Delete -> Triple(Icons.Rounded.CheckCircle, "Revoke link — ready to inspect", SealColors.Success)
                     parsedHandoff != null -> Triple(Icons.Rounded.CheckCircle, "Valid handoff code — ready to open", SealColors.Success)
                     looksLikeUrl -> Triple(Icons.Rounded.Link, "Paste a SealDrop /s/ or /r/ link (with #key= for downloads)", SealColors.WarningAmber)

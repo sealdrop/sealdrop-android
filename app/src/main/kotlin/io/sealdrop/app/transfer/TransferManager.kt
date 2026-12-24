@@ -12,9 +12,17 @@ import io.sealdrop.app.auth.BrowserAuthHelper
 import io.sealdrop.app.auth.TurnstileManager
 import io.sealdrop.app.auth.TurnstileUnavailableException
 import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.app.security.VaultInboxEntry
 import io.sealdrop.core.api.BrowserAuthGrant
 import io.sealdrop.core.api.CliConfigResponse
 import io.sealdrop.core.api.CreateOpenLinkRequest
+import io.sealdrop.core.api.InboxCreateRequest
+import io.sealdrop.core.api.InboxDomainResolveResponse
+import io.sealdrop.core.api.InboxFileEntry
+import io.sealdrop.core.api.InboxFileInitRequest
+import io.sealdrop.core.api.InboxOwnerStatus
+import io.sealdrop.core.api.InboxOwnerSummaryResponse
+import io.sealdrop.core.api.InboxPublicInfoResponse
 import io.sealdrop.core.api.OwnerFileEntry
 import io.sealdrop.core.api.ReceiveFileInitRequest
 import io.sealdrop.core.api.ReceiveInitRequest
@@ -135,6 +143,37 @@ data class OwnerInboxResult(
     val failedCount: Int,
 )
 
+data class DecryptedInboxFile(
+    val entry: InboxFileEntry,
+    val fileKey: ByteArray,
+    val metadata: FileMetadata,
+) {
+    fun clearKey() {
+        fileKey.fill(0)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DecryptedInboxFile) return false
+        return entry == other.entry &&
+            fileKey.contentEquals(other.fileKey) &&
+            metadata == other.metadata
+    }
+
+    override fun hashCode(): Int {
+        var result = entry.hashCode()
+        result = 31 * result + fileKey.contentHashCode()
+        result = 31 * result + metadata.hashCode()
+        return result
+    }
+}
+
+data class PersonalInboxFilesResult(
+    val status: InboxOwnerStatus,
+    val files: List<DecryptedInboxFile>,
+    val failedCount: Int,
+)
+
 data class PreparedSendFile(
     val displayName: String,
     val mimeType: String,
@@ -243,7 +282,7 @@ class TransferManager(
                     _activeTransfer.value = null
                 }
                 if (transferMutex.isLocked) {
-                    runCatching { transferMutex.unlock() }
+                    runCatching { transferMutex.unlock() }.getOrNull()
                 }
             }
         }
@@ -298,13 +337,13 @@ class TransferManager(
                         out.fd.sync()
                     }
                 }
-            }
+            }.getOrNull()
             val parent = file.parentFile
-            runCatching { file.delete() }
+            runCatching { file.delete() }.getOrNull()
             if (parent != null && parent.canonicalPath != secretTempRoot().canonicalPath) {
                 runCatching {
                     if (parent.list()?.isEmpty() == true) parent.delete()
-                }
+                }.getOrNull()
             }
         }
     }
@@ -313,7 +352,7 @@ class TransferManager(
         runCatching {
             val secretDir = secretTempRoot()
             if (secretDir.exists()) secretDir.deleteRecursively()
-        }
+        }.getOrNull()
         runCatching {
             appContext.cacheDir.listFiles()?.forEach { file ->
                 if (!file.isFile) return@forEach
@@ -325,7 +364,7 @@ class TransferManager(
                     (name.startsWith("owner_") && name.endsWith(".part"))
                 if (stale) file.delete()
             }
-        }
+        }.getOrNull()
     }
 
     fun inspectFileName(uri: Uri): Pair<String, Long> {
@@ -349,7 +388,7 @@ class TransferManager(
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
                 }
             }
-        }
+        }.getOrNull()
         return name to size
     }
 
@@ -1152,7 +1191,7 @@ class TransferManager(
                 }.getOrNull() ?: filename
                 SavedDownload(finalName, safeMime, size, uri)
             } catch (err: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
+                runCatching { resolver.delete(uri, null, null) }.getOrNull()
                 throw err
             }
         } else {
@@ -1204,6 +1243,388 @@ class TransferManager(
             }
             url
         }
+
+    // ─── Personal Sealed Inbox ───────────────────────────────────────────────
+
+    suspend fun createPersonalInbox(
+        client: SealDropClient,
+        origin: String,
+        displayName: String,
+        uploadPin: String?,
+        plusToken: String?,
+    ): VaultInboxEntry = withContext(Dispatchers.IO) {
+        val trimmedName = displayName.trim()
+        require(trimmedName.isNotEmpty() && trimmedName.length <= 80) { "Display name must be 1–80 characters." }
+        val trimmedPin = uploadPin?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedPin != null) {
+            require(trimmedPin.length in 4..32) { "Upload PIN must be between 4 and 32 characters." }
+        }
+
+        val config = client.getCliConfig(plusToken)
+        val auth = resolveUploadAuthorization(
+            client = client,
+            origin = origin,
+            sizeBytes = 1L,
+            expiryPreset = "receive",
+            plusToken = plusToken,
+            config = config,
+            onBrowserWaiting = {},
+        )
+        val keyPair = XWingCrypto.generateOwnerKeyPair()
+        val ownerToken = SealDropLinks.generateInboxOwnerToken()
+        val ownerTokenHash = SealDropLinks.hashInboxOwnerToken(ownerToken)
+        val fingerprint = SealDropLinks.computePublicKeyFingerprint(keyPair.publicKey)
+        val res = client.createInbox(
+            body = InboxCreateRequest(
+                publicKey = keyPair.publicKey,
+                keyExchange = XWingCrypto.IDENTIFIER,
+                ownerTokenHash = ownerTokenHash,
+                displayName = trimmedName,
+                uploadPin = trimmedPin,
+                turnstileToken = auth.turnstileToken,
+            ),
+            authGrant = auth.grant,
+            plusToken = plusToken,
+        )
+        VaultInboxEntry(
+            inboxId = res.inboxId,
+            displayName = trimmedName,
+            origin = origin.trimEnd('/'),
+            publicKey = keyPair.publicKey,
+            fingerprint = fingerprint,
+            publicUrl = SealDropLinks.buildInboxLink(res.inboxId, fingerprint, origin),
+            secretKeyFragment = keyPair.privateKeyFragment,
+            ownerToken = ownerToken,
+            ownerUrl = SealDropLinks.buildInboxOwnerLink(res.inboxId, keyPair.privateKeyFragment, ownerToken, origin),
+            tier = res.tier,
+            isPaused = false,
+            requiresPin = trimmedPin != null,
+            pendingFileCount = 0,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    suspend fun importPersonalInboxOwnerLink(
+        client: SealDropClient,
+        link: SealDropLink.InboxOwner,
+    ): VaultInboxEntry = withContext(Dispatchers.IO) {
+        require(XWingCrypto.parsePrivateKeyFragment(link.secretKeyFragment) != null) {
+            "Owner secret key is invalid or unsupported."
+        }
+        val res = client.getInboxOwnerFiles(link.inboxId, link.ownerToken)
+        val fp = SealDropLinks.computePublicKeyFingerprint(res.inbox.publicKey)
+        VaultInboxEntry(
+            inboxId = link.inboxId,
+            displayName = res.inbox.displayName,
+            origin = link.origin.trimEnd('/'),
+            publicKey = res.inbox.publicKey,
+            fingerprint = fp,
+            publicUrl = SealDropLinks.buildInboxLink(link.inboxId, fp, link.origin),
+            secretKeyFragment = link.secretKeyFragment,
+            ownerToken = link.ownerToken,
+            ownerUrl = SealDropLinks.buildInboxOwnerLink(link.inboxId, link.secretKeyFragment, link.ownerToken, link.origin),
+            tier = res.inbox.tier,
+            isPaused = res.inbox.isPaused,
+            requiresPin = res.inbox.requiresPin,
+            pendingFileCount = res.inbox.fileCount,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    suspend fun loadPersonalInboxPublicInfo(
+        client: SealDropClient,
+        inboxId: String,
+    ): InboxPublicInfoResponse = withContext(Dispatchers.IO) {
+        client.getInboxPublicInfo(inboxId)
+    }
+
+    suspend fun resolveDomainInbox(
+        client: SealDropClient,
+        domain: String,
+    ): InboxDomainResolveResponse = withContext(Dispatchers.IO) {
+        client.resolveDomainInbox(domain)
+    }
+
+    suspend fun getPersonalInboxSummary(
+        client: SealDropClient,
+        inboxId: String,
+        ownerToken: String,
+    ): InboxOwnerSummaryResponse = withContext(Dispatchers.IO) {
+        client.getInboxOwnerSummary(inboxId, ownerToken)
+    }
+
+    suspend fun uploadToPersonalInbox(
+        client: SealDropClient,
+        origin: String,
+        inboxId: String,
+        info: InboxPublicInfoResponse,
+        pinnedFingerprint: String?,
+        uris: List<Uri>,
+        senderName: String,
+        note: String,
+        uploadPin: String,
+        plusToken: String?,
+    ): String = runTracked(client, "Sending to Inbox", "Preparing file…") { startedAtMs ->
+        val computedFp = SealDropLinks.computePublicKeyFingerprint(info.publicKey)
+        if (!pinnedFingerprint.isNullOrBlank() && pinnedFingerprint != computedFp) {
+            throw SecurityException("Security warning: server public key does not match the pinned fingerprint (#fp=). Upload aborted.")
+        }
+        require(info.isAccepting) {
+            when (info.unavailableReason) {
+                "paused" -> "This Personal Sealed Inbox is paused."
+                "inactive" -> "This inbox was auto-paused due to owner inactivity."
+                "full" -> "This inbox is temporarily full."
+                else -> "This inbox is not accepting files right now."
+            }
+        }
+        val cleanPin = uploadPin.trim().takeIf { it.isNotEmpty() }
+        if (info.requiresPin && cleanPin == null) {
+            throw IllegalArgumentException("This inbox requires an upload PIN.")
+        }
+        val prepared = prepareInput(uris, "Sending to Inbox", startedAtMs)
+        require(prepared.sizeBytes <= info.maxFileSizeBytes) { "File exceeds this inbox's maximum file size." }
+
+        val fileKey = CryptoEngine.generateFileKey()
+        try {
+            val metadataIv = CryptoEngine.generateIv()
+            val fileIv = CryptoEngine.generateIv()
+            val plan = UploadPlan.create(prepared.sizeBytes, PaddingLevel.STANDARD)
+            val callerJob = currentCoroutineContext()[Job]
+            val checkCancel = {
+                if (callerJob != null && !callerJob.isActive) throw CancellationException()
+            }
+
+            val config = withContext(Dispatchers.IO) { client.getCliConfig(plusToken) }
+            val auth = resolveUploadAuthorization(
+                client = client,
+                origin = origin,
+                sizeBytes = 1L,
+                expiryPreset = "receive",
+                plusToken = plusToken,
+                config = config,
+                onBrowserWaiting = {
+                    updateProgress(
+                        title = prepared.displayName,
+                        stage = "Waiting for browser verification…",
+                        fraction = null,
+                        stageIndex = 1,
+                        detailText = "Human check",
+                        startedAtMs = startedAtMs,
+                        bytesTotal = prepared.sizeBytes,
+                    )
+                },
+            )
+
+            val sha256 = withContext(Dispatchers.IO) {
+                openPreparedStream(prepared).use { stream ->
+                    StreamingCrypto.computeChainedSha256(
+                        stream,
+                        prepared.sizeBytes,
+                        plan.chunkSizeBytes,
+                        checkCancelled = checkCancel,
+                    )
+                }
+            }
+            val meta = FileMetadata(
+                filename = prepared.displayName,
+                mimeType = prepared.mimeType,
+                sizeBytes = prepared.sizeBytes,
+                storageFormat = "stream-v1",
+                chunkSizeBytes = plan.chunkSizeBytes,
+                chunkCount = plan.chunkCount,
+                padded = true,
+                paddedSizeBytes = plan.paddedSizeBytes,
+                note = note.trim().takeIf { it.isNotEmpty() }?.take(1000),
+                senderName = senderName.trim().takeIf { it.isNotEmpty() }?.take(80),
+                sha256 = sha256,
+            )
+            val encMeta = withContext(Dispatchers.Default) {
+                CryptoEngine.encryptMetadata(meta, fileKey, metadataIv)
+            }
+            val wrapped = withContext(Dispatchers.Default) {
+                XWingCrypto.wrapFileKey(fileKey, info.publicKey, inboxId)
+            }
+            val initResp = withContext(Dispatchers.IO) {
+                client.initInboxFile(
+                    inboxId = inboxId,
+                    body = InboxFileInitRequest(
+                        sizeBytes = prepared.sizeBytes,
+                        encryptedMetadata = Base64Url.encode(encMeta),
+                        metadataIv = Base64Url.encode(metadataIv),
+                        fileIv = Base64Url.encode(fileIv),
+                        chunkCount = plan.chunkCount,
+                        keyExchange = XWingCrypto.IDENTIFIER,
+                        wrappedFileKey = wrapped.wrappedKey,
+                        kemCiphertext = wrapped.kemCiphertext,
+                        wrappedKeyIv = wrapped.wrappedKeyIv,
+                        turnstileToken = auth.turnstileToken,
+                    ),
+                    pin = cleanPin,
+                    authGrant = auth.grant,
+                    plusToken = plusToken,
+                )
+            }
+
+            withContext(Dispatchers.IO) {
+                openPreparedStream(prepared).use { stream ->
+                    for (partIndex in 0 until plan.partCount) {
+                        currentCoroutineContext().ensureActive()
+                        val partFile = File(appContext.cacheDir, "inbox_part_${initResp.fileId}_$partIndex.enc")
+                        try {
+                            val pctBefore = 0.05f + 0.85f * (partIndex.toFloat() / plan.partCount.toFloat())
+                            updateProgress(
+                                title = prepared.displayName,
+                                stage = "Encrypting & uploading…",
+                                fraction = pctBefore,
+                                stageIndex = 2,
+                                detailText = "Part ${partIndex + 1} / ${plan.partCount}",
+                                startedAtMs = startedAtMs,
+                                bytesTransferred = (prepared.sizeBytes * partIndex) / plan.partCount,
+                                bytesTotal = prepared.sizeBytes,
+                            )
+                            FileOutputStream(partFile).use { out ->
+                                StreamingCrypto.encryptChunkRange(
+                                    input = stream,
+                                    output = out,
+                                    plan = plan,
+                                    chunkRange = plan.chunkRange(partIndex),
+                                    key = fileKey,
+                                    baseIv = fileIv,
+                                    checkCancelled = checkCancel,
+                                )
+                            }
+                            currentCoroutineContext().ensureActive()
+                            retryPartUpload { client.uploadInboxPart(inboxId, initResp.fileId, partIndex, partFile) }
+                        } finally {
+                            partFile.delete()
+                        }
+                    }
+                }
+                client.completeInboxFile(inboxId, initResp.fileId)
+            }
+            prepared.displayName
+        } finally {
+            fileKey.fill(0)
+            prepared.tempZipFile?.delete()
+        }
+    }
+
+    suspend fun fetchPersonalInboxFiles(
+        client: SealDropClient,
+        inboxId: String,
+        secretKeyFragment: String,
+        ownerToken: String,
+    ): PersonalInboxFilesResult = withContext(Dispatchers.IO) {
+        val response = client.getInboxOwnerFiles(inboxId, ownerToken)
+        val decrypted = mutableListOf<DecryptedInboxFile>()
+        var failed = 0
+        for (entry in response.files) {
+            runCatching {
+                val fileKey = XWingCrypto.unwrapFileKey(
+                    wrappedKey = entry.wrappedFileKey,
+                    kemCiphertext = entry.kemCiphertext,
+                    wrappedKeyIv = entry.wrappedKeyIv,
+                    ownerPrivateKeyFragment = secretKeyFragment,
+                    dropId = inboxId,
+                )
+                val meta = CryptoEngine.decryptMetadata(
+                    Base64Url.decode(entry.encryptedMetadata),
+                    fileKey,
+                    Base64Url.decode(entry.metadataIv),
+                )
+                DecryptedInboxFile(entry = entry, fileKey = fileKey, metadata = meta)
+            }.onSuccess { decrypted.add(it) }.onFailure { failed++ }
+        }
+        PersonalInboxFilesResult(status = response.inbox, files = decrypted, failedCount = failed)
+    }
+
+    suspend fun downloadPersonalInboxFile(
+        client: SealDropClient,
+        inboxId: String,
+        ownerToken: String,
+        file: DecryptedInboxFile,
+    ): SavedDownload = runTracked(
+        client = client,
+        title = file.metadata.filename,
+        initialStage = "Connecting…",
+        direction = TransferDirection.DOWNLOAD,
+        bytesTotal = file.metadata.sizeBytes,
+    ) { startedAtMs ->
+        ensureSufficientCacheSpace(file.metadata.sizeBytes)
+        val tempFile = File(appContext.cacheDir, "inbox_${file.entry.fileId}_${System.currentTimeMillis()}.part")
+        val callerJob = currentCoroutineContext()[Job]
+        val checkCancel = {
+            if (callerJob != null && !callerJob.isActive) throw CancellationException()
+        }
+        try {
+            val plan = DownloadPlan.fromMetadata(file.metadata, file.entry.chunkCount)
+            val baseIv = Base64Url.decode(file.entry.fileIv)
+            withContext(Dispatchers.IO) {
+                client.downloadInboxOwnerBlob(inboxId, file.entry.fileId, ownerToken) { stream ->
+                    FileOutputStream(tempFile).use { out ->
+                        StreamingCrypto.decryptStream(
+                            input = stream,
+                            output = out,
+                            plan = plan,
+                            key = file.fileKey,
+                            baseIv = baseIv,
+                            expectedSha256 = file.metadata.sha256,
+                            onProgress = { written ->
+                                val pct = (written.toFloat() / file.metadata.sizeBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                                updateProgress(
+                                    title = file.metadata.filename,
+                                    stage = "Downloading & decrypting…",
+                                    fraction = pct,
+                                    direction = TransferDirection.DOWNLOAD,
+                                    stageIndex = if (pct < 0.5f) 1 else 2,
+                                    startedAtMs = startedAtMs,
+                                    bytesTransferred = written,
+                                    bytesTotal = file.metadata.sizeBytes,
+                                )
+                            },
+                            checkCancelled = checkCancel,
+                        )
+                    }
+                }
+            }
+            commitToDownloads(
+                tempFile,
+                sanitizeFilename(file.metadata.filename),
+                sanitizeMimeType(file.metadata.mimeType),
+            )
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    suspend fun deletePersonalInboxFile(
+        client: SealDropClient,
+        inboxId: String,
+        ownerToken: String,
+        fileId: String,
+    ) = withContext(Dispatchers.IO) {
+        client.deleteInboxOwnerFile(inboxId, fileId, ownerToken)
+    }
+
+    suspend fun patchPersonalInbox(
+        client: SealDropClient,
+        inboxId: String,
+        ownerToken: String,
+        displayName: String? = null,
+        isPaused: Boolean? = null,
+        clearPin: Boolean = false,
+        newPin: String? = null,
+    ): InboxOwnerStatus = withContext(Dispatchers.IO) {
+        client.patchInbox(inboxId, ownerToken, displayName, isPaused, clearPin, newPin).inbox
+    }
+
+    suspend fun burnPersonalInbox(
+        client: SealDropClient,
+        inboxId: String,
+        ownerToken: String,
+    ) = withContext(Dispatchers.IO) {
+        client.burnInbox(inboxId, ownerToken)
+    }
 
     private fun sanitizeMimeType(raw: String): String {
         val base = raw.substringBefore(';').trim().lowercase()

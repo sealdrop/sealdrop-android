@@ -4,6 +4,9 @@ import io.sealdrop.core.crypto.Base64Url
 import io.sealdrop.core.crypto.CryptoEngine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -39,7 +42,7 @@ class SealDropClient(
     fun cancelAll() {
         val snapshot = activeCalls.toList()
         activeCalls.clear()
-        snapshot.forEach { call -> runCatching { call.cancel() } }
+        snapshot.forEach { call -> runCatching { call.cancel() }.getOrNull() }
     }
 
     private fun apiUrl(vararg segments: String): HttpUrl =
@@ -299,6 +302,154 @@ class SealDropClient(
         executeEmpty(req)
     }
 
+    // ─── Personal Sealed Inbox ───────────────────────────────────────────────
+
+    fun createInbox(
+        body: InboxCreateRequest,
+        authGrant: BrowserAuthGrant? = null,
+        plusToken: String? = null,
+    ): InboxCreateResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", "create"))
+            .applyGrantHeaders(authGrant)
+            .applyPlusHeader(plusToken)
+            .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
+            .build()
+        return executeJson(req)
+    }
+
+    fun getInboxPublicInfo(inboxId: String): InboxPublicInfoResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun initInboxFile(
+        inboxId: String,
+        body: InboxFileInitRequest,
+        pin: String? = null,
+        authGrant: BrowserAuthGrant? = null,
+        plusToken: String? = null,
+    ): InboxFileInitResponse {
+        val builder = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "files", "init"))
+            .applyGrantHeaders(authGrant)
+            .applyPlusHeader(plusToken)
+        if (!pin.isNullOrBlank()) {
+            builder.header(HEADER_INBOX_PIN, validateHeaderValue(pin, "Inbox PIN"))
+        }
+        return executeJson(builder.post(json.encodeToString(body).toRequestBody(JSON_MEDIA)).build())
+    }
+
+    fun uploadInboxPart(inboxId: String, fileId: String, partIndex: Int, partFile: File) {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "files", fileId, "part", partIndex.toString()))
+            .put(partFile.asRequestBody(OCTET_MEDIA))
+            .build()
+        executeEmpty(req)
+    }
+
+    fun getInboxUploadStatus(inboxId: String, fileId: String): UploadStatusResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "files", fileId, "upload-status"))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun completeInboxFile(inboxId: String, fileId: String) {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "files", fileId, "complete"))
+            .put(EMPTY_BODY)
+            .build()
+        executeEmpty(req)
+    }
+
+    fun resolveDomainInbox(domain: String): InboxDomainResolveResponse {
+        val url = apiUrl("api", "inbox", "resolve-domain").newBuilder()
+            .addQueryParameter("domain", domain)
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        return executeJson(req)
+    }
+
+    fun getInboxOwnerSummary(inboxId: String, ownerToken: String): InboxOwnerSummaryResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "owner", "summary"))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun getInboxOwnerFiles(inboxId: String, ownerToken: String): InboxOwnerFilesResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "owner", "files"))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun <T> downloadInboxOwnerBlob(
+        inboxId: String,
+        fileId: String,
+        ownerToken: String,
+        consumer: (InputStream) -> T,
+    ): T {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "owner", "files", fileId, "blob"))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .get()
+            .build()
+        return executeStream(req, consumer)
+    }
+
+    fun deleteInboxOwnerFile(inboxId: String, fileId: String, ownerToken: String) {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId, "owner", "files", fileId))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .delete()
+            .build()
+        executeEmpty(req)
+    }
+
+    fun patchInbox(
+        inboxId: String,
+        ownerToken: String,
+        displayName: String? = null,
+        isPaused: Boolean? = null,
+        clearPin: Boolean = false,
+        newPin: String? = null,
+    ): InboxPatchResponse {
+        // Use buildJsonObject so clearPin emits explicit "upload_pin": null despite explicitNulls = false.
+        val payload = buildJsonObject {
+            if (displayName != null) put("display_name", displayName)
+            if (isPaused != null) put("is_paused", isPaused)
+            when {
+                clearPin -> put("upload_pin", JsonNull)
+                newPin != null -> put("upload_pin", newPin)
+            }
+        }
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .patch(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return executeJson(req)
+    }
+
+    fun burnInbox(inboxId: String, ownerToken: String) {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .delete()
+            .build()
+        executeEmpty(req)
+    }
+
     private fun <T> executeTracked(req: Request, block: (Response) -> T): T {
         val call = http.newCall(req)
         activeCalls.add(call)
@@ -362,6 +513,8 @@ class SealDropClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://sealdrop.io"
         const val HEADER_DELETE_TOKEN = "X-Delete-Token"
+        const val HEADER_INBOX_OWNER_TOKEN = "X-Inbox-Owner-Token"
+        const val HEADER_INBOX_PIN = "X-Inbox-Pin"
         const val HEADER_UPLOAD_GRANT = "X-CLI-Upload-Grant"
         const val HEADER_DEVICE_SECRET = "X-CLI-Device-Secret"
         const val HEADER_PLUS_TOKEN = "X-SealDrop-Plus-Token"

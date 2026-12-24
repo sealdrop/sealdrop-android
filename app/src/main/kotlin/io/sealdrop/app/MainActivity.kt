@@ -33,9 +33,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -290,7 +290,7 @@ private fun GlassTabBar(
         ) {
             GlassTabItem(
                 label = stringResource(R.string.tab_send),
-                icon = Icons.Rounded.Send,
+                icon = Icons.AutoMirrored.Rounded.Send,
                 selected = selected == SealTab.SEND,
                 badgeCount = 0,
                 modifier = Modifier.weight(1f),
