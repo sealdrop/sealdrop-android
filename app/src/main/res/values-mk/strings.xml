@@ -171,4 +171,12 @@
     <string name="mesh_open_pair_ready">Линк за спарување — подготвен за двонасочно спарување</string>
     <string name="mesh_open_sync_btn">Синхронизирај сандаче</string>
     <string name="mesh_open_sync_ready">Линк за синхронизација на сандаче — подготвен за увоз</string>
+    <string name="vault_load_failed_banner">Шифрираниот трезор не можеше да се отклучи. Постојните податоци се зачувани — избришете го трезорот во Поставки само ако сакате да го ресетирате.</string>
+    <string name="mesh_sync_retry">Обиди се повторно</string>
+    <string name="mesh_lan_receiving_title">Се прима преку Wi-Fi…</string>
+    <string name="mesh_lan_connecting_status">Се поврзува преку Wi-Fi…</string>
+    <string name="mesh_lan_integrity_failed_msg">Директниот Wi-Fi пренос не ја помина проверката на интегритетот.</string>
+    <string name="inbox_unreadable_files_skipped">Прескокнати нечитливи датотеки: %1$d.</string>
+    <string name="mesh_pair_self_rejected">Уредот не може да се спари со сопственото сандаче.</string>
+    <string name="mesh_pair_pending_after_inbox">Создадете или вратете лично запечатено сандаче за автоматски да заврши спарувањето.</string>
 </resources>

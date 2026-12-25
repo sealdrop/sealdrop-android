@@ -108,7 +108,7 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
             if (vaultLoadFailed) {
                 SealStatusBanner(
                     icon = Icons.Rounded.DeleteForever,
-                    text = "Encrypted vault could not be unlocked. Existing data was preserved — wipe vault below only if you want to reset.",
+                    text = stringResource(R.string.vault_load_failed_banner),
                     tint = SealColors.ErrorRed,
                 )
             }
@@ -196,7 +196,6 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
             }
 
             if (vaultState.pairedTargets.isNotEmpty()) {
-                val removedMsg = stringResource(R.string.settings_paired_removed)
                 SealCard(tint = SealColors.Cyan, contentPadding = 15.dp) {
                     SealSectionLabel(stringResource(R.string.settings_paired_devices_title), Icons.Rounded.Devices, tint = SealColors.Cyan)
                     Text(
@@ -229,7 +228,6 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                             }
                             TextButton(onClick = {
                                 viewModel.removePairedTarget(target.inboxId)
-                                viewModel.showMessage(removedMsg)
                             }) {
                                 Text(stringResource(R.string.settings_paired_remove), color = SealColors.ErrorRed, fontSize = 12.5.sp)
                             }

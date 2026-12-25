@@ -171,4 +171,12 @@
     <string name="mesh_open_pair_ready">Device pairing link — ready to pair both ways</string>
     <string name="mesh_open_sync_btn">Sync Personal Inbox</string>
     <string name="mesh_open_sync_ready">Inbox sync link — ready to import</string>
+    <string name="vault_load_failed_banner">Encrypted vault could not be unlocked. Existing data was preserved — wipe vault in Settings only if you want to reset.</string>
+    <string name="mesh_sync_retry">Retry</string>
+    <string name="mesh_lan_receiving_title">Receiving over Wi-Fi…</string>
+    <string name="mesh_lan_connecting_status">Connecting over Wi-Fi…</string>
+    <string name="mesh_lan_integrity_failed_msg">Direct Wi-Fi transfer failed integrity verification.</string>
+    <string name="inbox_unreadable_files_skipped">%1$d unreadable file(s) skipped.</string>
+    <string name="mesh_pair_self_rejected">Cannot pair a device with its own inbox.</string>
+    <string name="mesh_pair_pending_after_inbox">Create or restore a Personal Sealed Inbox to finish pairing automatically.</string>
 </resources>

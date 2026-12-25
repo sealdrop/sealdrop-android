@@ -381,7 +381,10 @@ class TransferManager(
                     (name.startsWith("sealdrop_bundle_") && name.endsWith(".zip")) ||
                     (name.startsWith("dl_") && name.endsWith(".part")) ||
                     (name.startsWith("owner_") && name.endsWith(".part")) ||
-                    name.startsWith("p2p_")
+                    name.startsWith("p2p_") ||
+                    name.startsWith("inbox_") ||
+                    name.startsWith("beam_send_") ||
+                    name.startsWith("lan_recv_")
                 if (stale) file.delete()
             }
         }.getOrNull()
@@ -1277,7 +1280,7 @@ class TransferManager(
         displayName: String,
         uploadPin: String?,
         plusToken: String?,
-    ): VaultInboxEntry = withContext(Dispatchers.IO) {
+    ): VaultInboxEntry = runTracked(client, "Creating Personal Inbox", "Generating X-Wing keys…") { startedAtMs ->
         val trimmedName = displayName.trim()
         require(trimmedName.isNotEmpty() && trimmedName.length <= 80) { "Display name must be 1–80 characters." }
         val trimmedPin = uploadPin?.trim()?.takeIf { it.isNotEmpty() }
@@ -1285,7 +1288,15 @@ class TransferManager(
             require(trimmedPin.length in 4..32) { "Upload PIN must be between 4 and 32 characters." }
         }
 
-        val config = client.getCliConfig(plusToken)
+        val config = withContext(Dispatchers.IO) { client.getCliConfig(plusToken) }
+        updateProgress(
+            title = "Creating Personal Inbox",
+            stage = "Verifying connection…",
+            fraction = null,
+            stageIndex = 1,
+            detailText = "Human check",
+            startedAtMs = startedAtMs,
+        )
         val auth = resolveUploadAuthorization(
             client = client,
             origin = origin,
@@ -1293,24 +1304,43 @@ class TransferManager(
             expiryPreset = "receive",
             plusToken = plusToken,
             config = config,
-            onBrowserWaiting = {},
+            onBrowserWaiting = {
+                updateProgress(
+                    title = "Creating Personal Inbox",
+                    stage = "Waiting for browser verification…",
+                    fraction = null,
+                    stageIndex = 1,
+                    detailText = "Human check",
+                    startedAtMs = startedAtMs,
+                )
+            },
         )
-        val keyPair = XWingCrypto.generateOwnerKeyPair()
+        updateProgress(
+            title = "Creating Personal Inbox",
+            stage = "Sealing Personal Inbox…",
+            fraction = 0.85f,
+            stageIndex = 3,
+            detailText = "X-Wing PQ",
+            startedAtMs = startedAtMs,
+        )
+        val keyPair = withContext(Dispatchers.Default) { XWingCrypto.generateOwnerKeyPair() }
         val ownerToken = SealDropLinks.generateInboxOwnerToken()
         val ownerTokenHash = SealDropLinks.hashInboxOwnerToken(ownerToken)
         val fingerprint = SealDropLinks.computePublicKeyFingerprint(keyPair.publicKey)
-        val res = client.createInbox(
-            body = InboxCreateRequest(
-                publicKey = keyPair.publicKey,
-                keyExchange = XWingCrypto.IDENTIFIER,
-                ownerTokenHash = ownerTokenHash,
-                displayName = trimmedName,
-                uploadPin = trimmedPin,
-                turnstileToken = auth.turnstileToken,
-            ),
-            authGrant = auth.grant,
-            plusToken = plusToken,
-        )
+        val res = withContext(Dispatchers.IO) {
+            client.createInbox(
+                body = InboxCreateRequest(
+                    publicKey = keyPair.publicKey,
+                    keyExchange = XWingCrypto.IDENTIFIER,
+                    ownerTokenHash = ownerTokenHash,
+                    displayName = trimmedName,
+                    uploadPin = trimmedPin,
+                    turnstileToken = auth.turnstileToken,
+                ),
+                authGrant = auth.grant,
+                plusToken = plusToken,
+            )
+        }
         VaultInboxEntry(
             inboxId = res.inboxId,
             displayName = trimmedName,
@@ -1544,8 +1574,10 @@ class TransferManager(
         val decrypted = mutableListOf<DecryptedInboxFile>()
         var failed = 0
         for (entry in response.files) {
-            runCatching {
-                val fileKey = XWingCrypto.unwrapFileKey(
+            currentCoroutineContext().ensureActive()
+            var fileKey: ByteArray? = null
+            try {
+                fileKey = XWingCrypto.unwrapFileKey(
                     wrappedKey = entry.wrappedFileKey,
                     kemCiphertext = entry.kemCiphertext,
                     wrappedKeyIv = entry.wrappedKeyIv,
@@ -1557,8 +1589,15 @@ class TransferManager(
                     fileKey,
                     Base64Url.decode(entry.metadataIv),
                 )
-                DecryptedInboxFile(entry = entry, fileKey = fileKey, metadata = meta)
-            }.onSuccess { decrypted.add(it) }.onFailure { failed++ }
+                decrypted.add(DecryptedInboxFile(entry = entry, fileKey = fileKey, metadata = meta))
+            } catch (err: CancellationException) {
+                fileKey?.fill(0)
+                decrypted.forEach { it.clearKey() }
+                throw err
+            } catch (_: Throwable) {
+                fileKey?.fill(0)
+                failed++
+            }
         }
         PersonalInboxFilesResult(status = response.inbox, files = decrypted, failedCount = failed)
     }

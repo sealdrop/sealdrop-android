@@ -17,6 +17,7 @@ import io.sealdrop.app.lan.LanTransferPhase
 import io.sealdrop.app.lan.LanTransferState
 import io.sealdrop.app.p2p.AndroidWebViewWebRTCBridge
 import io.sealdrop.app.p2p.P2PPhase
+import io.sealdrop.app.p2p.P2PRole
 import io.sealdrop.app.p2p.P2PSessionManager
 import io.sealdrop.app.p2p.P2PSessionState
 import io.sealdrop.app.security.ServerUrlValidator
@@ -68,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Instant
 import java.util.UUID
 
 enum class SealTab { SEND, RECEIVE, OPEN }
@@ -217,6 +219,7 @@ data class IncomingKnockBanner(
     val origin: String,
     val ownerToken: String,
     val payload: P2PKnockPayload,
+    val expiresAtMs: Long? = null,
 )
 
 data class IncomingBeamBanner(
@@ -319,6 +322,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     val externalInboxState: StateFlow<ExternalInboxUploadState?> = _externalInboxState.asStateFlow()
     private val _unreadInboxCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val unreadInboxCounts: StateFlow<Map<String, Int>> = _unreadInboxCounts.asStateFlow()
+    private val _personalInboxFeedback = MutableStateFlow<String?>(null)
+    val personalInboxFeedback: StateFlow<String?> = _personalInboxFeedback.asStateFlow()
     private val inboxPollPrefs = application.getSharedPreferences(InboxPollWorker.PREFS_NAME, Context.MODE_PRIVATE)
 
     // Device mesh state (100% Free tier — zero Plus gating)
@@ -328,6 +333,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     val inboxSyncShare: StateFlow<InboxSyncShareState?> = _inboxSyncShare.asStateFlow()
     private val _inboxSyncBusy = MutableStateFlow(false)
     val inboxSyncBusy: StateFlow<Boolean> = _inboxSyncBusy.asStateFlow()
+    private val _inboxSyncError = MutableStateFlow<String?>(null)
+    val inboxSyncError: StateFlow<String?> = _inboxSyncError.asStateFlow()
     private val _activeBeam = MutableStateFlow<ActiveBeamState?>(null)
     val activeBeam: StateFlow<ActiveBeamState?> = _activeBeam.asStateFlow()
     private val _incomingKnock = MutableStateFlow<IncomingKnockBanner?>(null)
@@ -337,10 +344,16 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     private val dismissedKnockIds = mutableSetOf<String>()
     private var isForeground: Boolean = false
     private var knockPollJob: Job? = null
+    private var knockAutoDismissJob: Job? = null
     private var pairPollJob: Job? = null
+    private var pairCompleteJob: Job? = null
+    private var pendingPairLink: SealDropLink.PairDevice? = null
     private var knockCountdownJob: Job? = null
+    private var fallbackBeamJob: Job? = null
+    private var inboxSyncJob: Job? = null
     @Volatile private var autoAcceptP2PRoomId: String? = null
     private var lastDeliveredLanDownload: SavedDownload? = null
+    private var lastReportedLanTerminalPhase: LanTransferPhase? = null
 
     init {
         pollPersonalInboxSummaries()
@@ -379,11 +392,27 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         viewModelScope.launch {
             lanDirectTransfer.transferState.collect { st ->
                 val phase = st.phase
-                if (!st.isSending && phase is LanTransferPhase.Completed && phase.verified && st.savedDownload != null) {
-                    if (lastDeliveredLanDownload != st.savedDownload) {
-                        lastDeliveredLanDownload = st.savedDownload
-                        _lastDownload.value = st.savedDownload
-                        _message.value = app.getString(R.string.mesh_lan_received_msg, st.savedDownload.filename)
+                when (phase) {
+                    is LanTransferPhase.Completed -> {
+                        if (!st.isSending && phase.verified && st.savedDownload != null) {
+                            if (lastDeliveredLanDownload != st.savedDownload) {
+                                lastDeliveredLanDownload = st.savedDownload
+                                _lastDownload.value = st.savedDownload
+                                _message.value = app.getString(R.string.mesh_lan_received_msg, st.savedDownload.filename)
+                            }
+                        } else if (!st.isSending && !phase.verified && lastReportedLanTerminalPhase != phase) {
+                            lastReportedLanTerminalPhase = phase
+                            _message.value = app.getString(R.string.mesh_lan_integrity_failed_msg)
+                        }
+                    }
+                    is LanTransferPhase.Failed -> {
+                        if (!st.isSending && lastReportedLanTerminalPhase != phase) {
+                            lastReportedLanTerminalPhase = phase
+                            _message.value = phase.message.ifBlank { app.getString(R.string.mesh_lan_failed_msg) }
+                        }
+                    }
+                    else -> {
+                        lastReportedLanTerminalPhase = null
                     }
                 }
             }
@@ -397,7 +426,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 }
                 val beam = _activeBeam.value
                 if (beam != null && beam.mode == "knock") {
-                    when (st.phase) {
+                    when (val phase = st.phase) {
                         is P2PPhase.Connecting,
                         is P2PPhase.WaitingForAccept,
                         is P2PPhase.Transferring,
@@ -406,6 +435,15 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                             knockCountdownJob?.cancel()
                             knockCountdownJob = null
                             _activeBeam.value = null
+                        }
+                        is P2PPhase.Failed -> {
+                            knockCountdownJob?.cancel()
+                            knockCountdownJob = null
+                            _activeBeam.value = beam.copy(
+                                error = phase.message,
+                                statusText = null,
+                                canFallback = true,
+                            )
                         }
                         else -> Unit
                     }
@@ -436,7 +474,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     private val _settingsBusy = MutableStateFlow(false)
     val settingsBusy: StateFlow<Boolean> = _settingsBusy.asStateFlow()
 
-    private var loadJob: Job? = null
+    private var openLoadJob: Job? = null
+    private var receiveLoadJob: Job? = null
 
     private fun clientFor(origin: String = vaultState.value.serverUrl): SealDropClient =
         SealDropClient(baseUrl = origin, http = app.httpClient)
@@ -478,6 +517,19 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             if (_showSettings.value) _settingsFeedback.value = msg
         }.isSuccess
 
+    private fun ensureVaultWritable(): Boolean {
+        if (!vaultLoadFailed.value) return true
+        val msg = app.getString(R.string.vault_load_failed_banner)
+        _message.value = msg
+        if (_showSettings.value) _settingsFeedback.value = msg
+        return false
+    }
+
+    private fun dismissTransientOverlaysForIntent() {
+        _showSettings.value = false
+        _showSendResultSheet.value = false
+    }
+
     private fun clearOwnerInboxKeys(inbox: OpenOwnerInboxState?) {
         inbox?.files?.forEach { it.clearKey() }
     }
@@ -511,7 +563,25 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         _settingsFeedback.value = null
     }
 
+    fun showPersonalInboxFeedback(text: String) {
+        _personalInboxFeedback.value = text
+    }
+
+    fun clearPersonalInboxFeedback() {
+        _personalInboxFeedback.value = null
+    }
+
+    fun cancelIncomingLanTransfer() {
+        lanDirectTransfer.cancelTransfer()
+        lanDirectTransfer.resetState()
+    }
+
     fun cancelTransfer() {
+        fallbackBeamJob?.cancel()
+        fallbackBeamJob = null
+        if (_activeBeam.value?.mode == "fallback") {
+            _activeBeam.value = null
+        }
         transfers.cancelCurrentTransfer()
         _sendBusy.value = false
         _receiveBusy.value = false
@@ -539,6 +609,13 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             if (replace) {
                 val oldSecretUris = _sendFiles.value.map { it.uri }.filterNot { it in uris }
                 withContext(Dispatchers.IO) { transfers.cleanupSecretTempUris(oldSecretUris) }
+            }
+            dismissTransientOverlaysForIntent()
+            if (p2pManager.state.value.role == P2PRole.SENDING && !p2pManager.state.value.isActive) {
+                p2pManager.reset()
+            }
+            if (_activeBeam.value?.error != null) {
+                _activeBeam.value = null
             }
             _sendFiles.value = if (replace) items else (_sendFiles.value + items).distinctBy { it.uri }
             _sendOutcome.value = null
@@ -681,6 +758,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     // --- Receive Drops ---
 
     fun createReceiveDrop(label: String, expiryPreset: String, onSuccess: (() -> Unit)? = null) {
+        if (!ensureVaultWritable()) return
         if (_receiveBusy.value || activeTransfer.value != null) {
             _message.value = "Another transfer is already in progress."
             return
@@ -776,8 +854,11 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         privateKeyFragment: String,
         savedToVault: Boolean,
     ) {
-        loadJob?.cancel()
+        receiveLoadJob?.cancel()
         _externalDrop.value = null
+        _externalInboxState.value = null
+        clearPersonalInboxKeys(_personalInboxState.value)
+        _personalInboxState.value = null
         clearOwnerInboxKeys(_ownerInbox.value)
         val keyExchange = if (privateKeyFragment.startsWith("xwing-v1.")) "xwing-v1" else "p256-v1"
         _ownerInbox.value = OpenOwnerInboxState(
@@ -790,12 +871,13 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             savedToVault = savedToVault,
         )
         _selectedTab.value = SealTab.RECEIVE
-        loadJob = viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 transfers.loadOwnerInbox(clientFor(origin), dropId, privateKeyFragment)
             }.onSuccess { result ->
                 val cur = _ownerInbox.value
-                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                if (cur != null && cur.dropId == dropId && cur.origin == origin && receiveLoadJob === job) {
                     _ownerInbox.value = cur.copy(
                         files = result.files,
                         failedCount = result.failedCount,
@@ -806,16 +888,16 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                     result.files.forEach { it.clearKey() }
                 }
             }.onFailure { err ->
-                if (err is CancellationException) return@onFailure
                 val cur = _ownerInbox.value
-                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                if (cur != null && cur.dropId == dropId && cur.origin == origin && receiveLoadJob === job) {
                     _ownerInbox.value = cur.copy(
                         isLoading = false,
-                        error = friendlyError(err, "Could not load received files."),
+                        error = if (err is CancellationException) null else friendlyError(err, "Could not load received files."),
                     )
                 }
             }
         }
+        receiveLoadJob = job
     }
 
     fun saveCurrentOwnerInboxToVault() {
@@ -838,7 +920,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun closeOwnerInbox() {
-        loadJob?.cancel()
+        receiveLoadJob?.cancel()
+        receiveLoadJob = null
         clearOwnerInboxKeys(_ownerInbox.value)
         _ownerInbox.value = null
     }
@@ -868,30 +951,34 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun openExternalDrop(origin: String, dropId: String) {
-        loadJob?.cancel()
+        receiveLoadJob?.cancel()
+        _externalInboxState.value = null
+        clearPersonalInboxKeys(_personalInboxState.value)
+        _personalInboxState.value = null
         clearOwnerInboxKeys(_ownerInbox.value)
         _ownerInbox.value = null
         _externalDrop.value = ExternalDropUploadState(origin = origin, dropId = dropId, isLoading = true)
         _selectedTab.value = SealTab.RECEIVE
-        loadJob = viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { clientFor(origin).getReceiveSession(dropId) }
             }.onSuccess { session ->
                 val cur = _externalDrop.value
-                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                if (cur != null && cur.dropId == dropId && cur.origin == origin && receiveLoadJob === job) {
                     _externalDrop.value = cur.copy(session = session, isLoading = false, error = null)
                 }
             }.onFailure { err ->
-                if (err is CancellationException) return@onFailure
                 val cur = _externalDrop.value
-                if (cur != null && cur.dropId == dropId && cur.origin == origin) {
+                if (cur != null && cur.dropId == dropId && cur.origin == origin && receiveLoadJob === job) {
                     _externalDrop.value = cur.copy(
                         isLoading = false,
-                        error = friendlyError(err, "Could not load drop."),
+                        error = if (err is CancellationException) null else friendlyError(err, "Could not load drop."),
                     )
                 }
             }
         }
+        receiveLoadJob = job
     }
 
     fun setExternalDropFiles(uris: List<Uri>) {
@@ -962,7 +1049,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun closeExternalDrop() {
-        loadJob?.cancel()
+        receiveLoadJob?.cancel()
+        receiveLoadJob = null
         _externalDrop.value = null
     }
 
@@ -973,7 +1061,9 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun resetOpenState() {
-        loadJob?.cancel()
+        openLoadJob?.cancel()
+        openLoadJob = null
+        _openBusy.value = false
         _pendingSecretLink.value = null
         _openPreview.value?.clearKey()
         _openPreview.value = null
@@ -983,6 +1073,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     fun handleIncomingUrlOrCode(raw: String, allowHandoff: Boolean = true) {
         val input = raw.trim()
         if (input.isEmpty()) return
+        dismissTransientOverlaysForIntent()
         _openInput.value = input
         resetOpenState()
 
@@ -996,18 +1087,26 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         if (handoff != null) {
             _selectedTab.value = SealTab.OPEN
             _openBusy.value = true
-            loadJob = viewModelScope.launch {
-                runCatching {
-                    transfers.resolveHandoffCode(clientFor(), input)
-                }.onSuccess { resolvedUrl ->
-                    _openBusy.value = false
-                    handleIncomingUrlOrCode(resolvedUrl, allowHandoff = false)
-                }.onFailure { err ->
-                    if (err is CancellationException) return@onFailure
-                    _openBusy.value = false
+            var job: Job? = null
+            job = viewModelScope.launch {
+                var resolved: String? = null
+                try {
+                    resolved = transfers.resolveHandoffCode(clientFor(), input)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Throwable) {
                     _message.value = friendlyError(err, "Invalid or expired handoff code.")
+                } finally {
+                    if (openLoadJob === job) {
+                        _openBusy.value = false
+                        openLoadJob = null
+                    }
+                }
+                if (resolved != null) {
+                    handleIncomingUrlOrCode(resolved, allowHandoff = false)
                 }
             }
+            openLoadJob = job
             return
         }
 
@@ -1135,6 +1234,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun openSavedPersonalInboxById(inboxId: String) {
+        dismissTransientOverlaysForIntent()
         val entry = vaultState.value.personalInboxes.firstOrNull { it.inboxId == inboxId }
         if (entry != null) {
             openSavedPersonalInbox(entry)
@@ -1170,10 +1270,11 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     private fun loadSendPreview(link: SealDropLink.Send, fileKey: ByteArray) {
-        loadJob?.cancel()
+        openLoadJob?.cancel()
         _openBusy.value = true
-        loadJob = viewModelScope.launch {
-            runCatching {
+        var job: Job? = null
+        job = viewModelScope.launch {
+            try {
                 val metaResp = withContext(Dispatchers.IO) {
                     clientFor(link.origin).getSendMetadata(link.fileId)
                 }
@@ -1184,7 +1285,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                         Base64Url.decode(metaResp.metadataIv),
                     )
                 }
-                OpenSendPreview(
+                val preview = OpenSendPreview(
                     link = link,
                     metadata = decryptedMeta,
                     fileKey = fileKey,
@@ -1192,18 +1293,29 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                     expiresAt = metaResp.expiresAt,
                     remainingDownloads = metaResp.remainingDownloads,
                 )
-            }.onSuccess { preview ->
-                _pendingSecretLink.value = null
-                _openPreview.value?.clearKey()
-                _openPreview.value = preview
-            }.onFailure { err ->
+                if (openLoadJob === job) {
+                    _pendingSecretLink.value = null
+                    _openPreview.value?.clearKey()
+                    _openPreview.value = preview
+                } else {
+                    preview.clearKey()
+                }
+            } catch (err: CancellationException) {
                 fileKey.fill(0)
-                if (err !is CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                fileKey.fill(0)
+                if (openLoadJob === job) {
                     _message.value = friendlyError(err, "Could not load file metadata.")
                 }
+            } finally {
+                if (openLoadJob === job) {
+                    _openBusy.value = false
+                    openLoadJob = null
+                }
             }
-            _openBusy.value = false
         }
+        openLoadJob = job
     }
 
     fun downloadPreviewFile() {
@@ -1245,24 +1357,28 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     private fun loadDeleteStatus(link: SealDropLink.Delete) {
-        loadJob?.cancel()
+        openLoadJob?.cancel()
         _deleteState.value = DeleteLinkState(link = link, isLoading = true)
-        loadJob = viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     clientFor(link.origin).getSendStatus(link.fileId, link.deleteToken)
                 }
             }.onSuccess { status ->
-                _deleteState.value = DeleteLinkState(link = link, status = status)
+                if (openLoadJob === job) {
+                    _deleteState.value = DeleteLinkState(link = link, status = status)
+                }
             }.onFailure { err ->
-                if (err !is CancellationException) {
+                if (openLoadJob === job) {
                     _deleteState.value = DeleteLinkState(
                         link = link,
-                        error = friendlyError(err, "Could not check status."),
+                        error = if (err is CancellationException) null else friendlyError(err, "Could not check status."),
                     )
                 }
             }
         }
+        openLoadJob = job
     }
 
     fun revokeDeleteLink() {
@@ -1357,6 +1473,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     fun onAppForeground() {
         isForeground = true
         syncLanRuntime()
+        pollPersonalInboxSummaries()
         startKnockPollingLoop()
     }
 
@@ -1364,10 +1481,17 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         isForeground = false
         knockPollJob?.cancel()
         knockPollJob = null
+        dismissIncomingKnockLocally()
         lanDiscovery.stop()
         if (!lanDirectTransfer.transferState.value.isActive) {
             lanDirectTransfer.stopServer()
         }
+    }
+
+    private fun dismissIncomingKnockLocally() {
+        knockAutoDismissJob?.cancel()
+        knockAutoDismissJob = null
+        _incomingKnock.value = null
     }
 
     private fun syncLanRuntime() {
@@ -1402,15 +1526,46 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     private suspend fun pollIncomingKnocksOnce(inboxes: List<VaultInboxEntry>) {
-        if (_incomingKnock.value != null) return
+        if (p2pManager.state.value.isActive || lanDirectTransfer.transferState.value.isActive) {
+            return
+        }
+        val currentKnock = _incomingKnock.value
+        if (currentKnock != null) {
+            val expired = currentKnock.expiresAtMs?.let { System.currentTimeMillis() >= it } == true
+            if (expired) {
+                dismissedKnockIds.add(currentKnock.knockId)
+                dismissIncomingKnockLocally()
+            } else {
+                val ownerInbox = inboxes.firstOrNull { it.inboxId == currentKnock.inboxId }
+                if (ownerInbox == null) {
+                    dismissIncomingKnockLocally()
+                } else {
+                    val resp = runCatching {
+                        withContext(Dispatchers.IO) {
+                            clientFor(ownerInbox.origin).getInboxOwnerKnocks(ownerInbox.inboxId, ownerInbox.ownerToken)
+                        }
+                    }.getOrNull()
+                    if (resp != null && resp.knocks.none { it.knockId == currentKnock.knockId }) {
+                        dismissIncomingKnockLocally()
+                    }
+                }
+            }
+            if (_incomingKnock.value != null) return
+        }
         for (entry in inboxes) {
             val resp = runCatching {
                 withContext(Dispatchers.IO) {
                     clientFor(entry.origin).getInboxOwnerKnocks(entry.inboxId, entry.ownerToken)
                 }
             }.getOrNull() ?: continue
+            val nowMs = System.currentTimeMillis()
             for (knock in resp.knocks) {
                 if (knock.knockId in dismissedKnockIds) continue
+                val expiresAtMs = runCatching { Instant.parse(knock.expiresAt).toEpochMilli() }.getOrNull()
+                if (expiresAtMs != null && expiresAtMs <= nowMs) {
+                    dismissedKnockIds.add(knock.knockId)
+                    continue
+                }
                 val decrypted = runCatching {
                     P2PKnockCrypto.decrypt(
                         knock = EncryptedP2PKnock(
@@ -1425,6 +1580,9 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                         ownerPrivateKeyFragment = entry.secretKeyFragment,
                     )
                 }.getOrNull() ?: continue
+                if (p2pManager.state.value.isActive || lanDirectTransfer.transferState.value.isActive || !isForeground) {
+                    return
+                }
                 _incomingKnock.value = IncomingKnockBanner(
                     knockId = knock.knockId,
                     inboxId = entry.inboxId,
@@ -1432,7 +1590,22 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                     origin = entry.origin,
                     ownerToken = entry.ownerToken,
                     payload = decrypted,
+                    expiresAtMs = expiresAtMs,
                 )
+                knockAutoDismissJob?.cancel()
+                knockAutoDismissJob = if (expiresAtMs != null) {
+                    val delayMs = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                    val knockId = knock.knockId
+                    viewModelScope.launch {
+                        delay(delayMs)
+                        if (_incomingKnock.value?.knockId == knockId) {
+                            dismissedKnockIds.add(knockId)
+                            _incomingKnock.value = null
+                        }
+                    }
+                } else {
+                    null
+                }
                 return
             }
         }
@@ -1446,7 +1619,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         }
         val knock = banner.knock ?: return
         dismissedKnockIds.add(knock.knockId)
-        _incomingKnock.value = null
+        dismissIncomingKnockLocally()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { clientFor(knock.origin).deleteInboxKnock(knock.inboxId, knock.knockId, knock.ownerToken) }
         }
@@ -1467,7 +1640,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         }
         val knock = banner.knock ?: return
         dismissedKnockIds.add(knock.knockId)
-        _incomingKnock.value = null
+        dismissIncomingKnockLocally()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { clientFor(knock.origin).deleteInboxKnock(knock.inboxId, knock.knockId, knock.ownerToken) }
         }
@@ -1476,6 +1649,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     // ─── Two-Way Pairing & Same-Inbox Sync (100% Free Tier) ──────────────────
 
     fun startTwoWayPairing(sourceInbox: VaultInboxEntry? = null) {
+        if (!ensureVaultWritable()) return
         val inbox = sourceInbox ?: vaultState.value.personalInboxes.firstOrNull()
         if (inbox == null) {
             _message.value = app.getString(R.string.mesh_pair_need_inbox)
@@ -1566,7 +1740,12 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                         requiresPin = peerInfo.requiresPin,
                         pairedAtEpochMs = System.currentTimeMillis(),
                     )
-                    safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+                    if (!safeVaultWrite { vault.addOrUpdatePairedTarget(target) }) {
+                        _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                            error = app.getString(R.string.vault_load_failed_banner),
+                        )
+                        return@launch
+                    }
                     syncLanRuntime()
                     _twoWayPairHost.value = _twoWayPairHost.value?.copy(
                         completed = true,
@@ -1596,21 +1775,33 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun completeTwoWayPairing(link: SealDropLink.PairDevice) {
+        if (!ensureVaultWritable()) return
+        if (pairCompleteJob?.isActive == true) return
         val ownInbox = vaultState.value.personalInboxes.firstOrNull()
         if (ownInbox == null) {
+            pendingPairLink?.pairKey?.fill(0)
+            pendingPairLink = link.copy(pairKey = link.pairKey.copyOf())
+            _openInput.value = ""
             _selectedTab.value = SealTab.RECEIVE
-            _message.value = app.getString(R.string.mesh_pair_need_inbox)
+            _message.value = app.getString(R.string.mesh_pair_pending_after_inbox)
             return
         }
+        _openInput.value = ""
         _receiveBusy.value = true
-        viewModelScope.launch {
-            val pairKey = link.pairKey.copyOf()
+        _openBusy.value = true
+        val pairKey = link.pairKey.copyOf()
+        var job: Job? = null
+        job = viewModelScope.launch {
             try {
                 val client = clientFor(link.origin)
                 val session = withContext(Dispatchers.IO) { client.getPairSession(link.pairId) }
                 val offerInfo = PairCrypto.decryptOffer(session.encryptedOffer, session.offerIv, pairKey)
                 if (!PairCrypto.verifyDeviceInfo(offerInfo)) {
                     _message.value = app.getString(R.string.mesh_pair_fp_mismatch)
+                    return@launch
+                }
+                if (offerInfo.inboxId.equals(ownInbox.inboxId, ignoreCase = true)) {
+                    _message.value = app.getString(R.string.mesh_pair_self_rejected)
                     return@launch
                 }
                 val ownInfo = PairDeviceInfo(
@@ -1645,7 +1836,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                     requiresPin = offerInfo.requiresPin,
                     pairedAtEpochMs = System.currentTimeMillis(),
                 )
-                safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+                if (!safeVaultWrite { vault.addOrUpdatePairedTarget(target) }) return@launch
                 syncLanRuntime()
                 _message.value = app.getString(R.string.mesh_pair_success, offerInfo.displayName)
             } catch (err: CancellationException) {
@@ -1654,37 +1845,68 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 _message.value = friendlyError(err, app.getString(R.string.mesh_pair_failed))
             } finally {
                 pairKey.fill(0)
-                _receiveBusy.value = false
+                if (pairCompleteJob === job) {
+                    _receiveBusy.value = false
+                    _openBusy.value = false
+                    pairCompleteJob = null
+                }
             }
+        }
+        pairCompleteJob = job
+    }
+
+    private fun maybeCompletePendingPair() {
+        val pending = pendingPairLink ?: return
+        pendingPairLink = null
+        try {
+            completeTwoWayPairing(pending)
+        } finally {
+            pending.pairKey.fill(0)
         }
     }
 
     fun startInboxOwnerSyncCode(sourceInbox: VaultInboxEntry? = null) {
         val inbox = sourceInbox ?: vaultState.value.personalInboxes.firstOrNull()
         if (inbox == null) {
-            _message.value = app.getString(R.string.mesh_pair_need_inbox)
+            val msg = app.getString(R.string.mesh_pair_need_inbox)
+            _inboxSyncError.value = msg
+            _message.value = msg
             return
         }
         if (_inboxSyncBusy.value) return
+        inboxSyncJob?.cancel()
         _inboxSyncBusy.value = true
-        viewModelScope.launch {
-            runCatching {
-                transfers.createHandoffCode(clientFor(inbox.origin), inbox.ownerUrl)
-            }.onSuccess { outcome ->
+        _inboxSyncError.value = null
+        _inboxSyncShare.value = null
+        var job: Job? = null
+        job = viewModelScope.launch {
+            try {
+                val outcome = transfers.createHandoffCode(clientFor(inbox.origin), inbox.ownerUrl)
                 _inboxSyncShare.value = InboxSyncShareState(
                     inboxName = inbox.displayName,
                     code = outcome.code,
                     deepLink = SealDropLinks.buildSyncLink(outcome.code),
                     expiresAt = outcome.expiresAt,
                 )
-            }.onFailure { err ->
-                _message.value = friendlyError(err, app.getString(R.string.mesh_sync_failed))
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                _inboxSyncError.value = friendlyError(err, app.getString(R.string.mesh_sync_failed))
+            } finally {
+                if (inboxSyncJob === job) {
+                    _inboxSyncBusy.value = false
+                    inboxSyncJob = null
+                }
             }
-            _inboxSyncBusy.value = false
         }
+        inboxSyncJob = job
     }
 
     fun clearInboxSyncShare() {
+        inboxSyncJob?.cancel()
+        inboxSyncJob = null
+        _inboxSyncBusy.value = false
+        _inboxSyncError.value = null
         _inboxSyncShare.value = null
     }
 
@@ -1777,12 +1999,12 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                         statusText = app.getString(R.string.mesh_knocking_status, target.displayName),
                     )
                     p2pManager.startSend(
-                        origin = state.serverUrl,
+                        origin = target.origin,
                         stagedFile = stagedFile,
                         displayName = prepared.displayName,
                         mimeType = prepared.mimeType,
                         note = note,
-                        plusToken = plusTokenFor(state.serverUrl),
+                        plusToken = scopedPlus,
                         ownsFile = true,
                         onRoomCreated = { roomId, masterKeyB64 ->
                             val payload = P2PKnockPayload(
@@ -1870,6 +2092,8 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         }
         knockCountdownJob?.cancel()
         knockCountdownJob = null
+        fallbackBeamJob?.cancel()
+        fallbackBeamJob = null
         if (p2pManager.state.value.isActive) p2pManager.reset()
         if (lanDirectTransfer.transferState.value.isActive) lanDirectTransfer.cancelTransfer()
         lanDirectTransfer.resetState()
@@ -1881,35 +2105,45 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             statusText = app.getString(R.string.mesh_sending_inbox_fallback),
         )
         _sendBusy.value = true
-        viewModelScope.launch {
-            runCatching {
-                val client = clientFor(beam.target.origin)
-                val info = transfers.loadPersonalInboxPublicInfo(client, beam.target.inboxId)
-                transfers.uploadToPersonalInbox(
-                    client = client,
-                    origin = beam.target.origin,
-                    inboxId = beam.target.inboxId,
-                    info = info,
-                    pinnedFingerprint = beam.target.fingerprint,
-                    uris = uris,
-                    senderName = beam.senderName,
-                    note = beam.note,
-                    uploadPin = beam.uploadPin,
-                    plusToken = plusTokenFor(beam.target.origin),
-                )
-            }.onSuccess {
-                _activeBeam.value = null
-                clearSendFiles()
-                _message.value = app.getString(R.string.mesh_fallback_delivered_msg, beam.target.displayName)
-            }.onFailure { err ->
-                if (err !is CancellationException) {
-                    val msg = friendlyError(err, app.getString(R.string.mesh_beam_failed_msg))
-                    _activeBeam.value = _activeBeam.value?.copy(error = msg, statusText = null)
-                    _message.value = msg
+        var job: Job? = null
+        job = viewModelScope.launch {
+            try {
+                runCatching {
+                    val client = clientFor(beam.target.origin)
+                    val info = transfers.loadPersonalInboxPublicInfo(client, beam.target.inboxId)
+                    transfers.uploadToPersonalInbox(
+                        client = client,
+                        origin = beam.target.origin,
+                        inboxId = beam.target.inboxId,
+                        info = info,
+                        pinnedFingerprint = beam.target.fingerprint,
+                        uris = uris,
+                        senderName = beam.senderName,
+                        note = beam.note,
+                        uploadPin = beam.uploadPin,
+                        plusToken = plusTokenFor(beam.target.origin),
+                    )
+                }.onSuccess {
+                    _activeBeam.value = null
+                    clearSendFiles()
+                    _message.value = app.getString(R.string.mesh_fallback_delivered_msg, beam.target.displayName)
+                }.onFailure { err ->
+                    if (err is CancellationException) {
+                        _activeBeam.value = null
+                    } else {
+                        val msg = friendlyError(err, app.getString(R.string.mesh_beam_failed_msg))
+                        _activeBeam.value = _activeBeam.value?.copy(error = msg, statusText = null)
+                        _message.value = msg
+                    }
+                }
+            } finally {
+                if (fallbackBeamJob === job) {
+                    _sendBusy.value = false
+                    fallbackBeamJob = null
                 }
             }
-            _sendBusy.value = false
         }
+        fallbackBeamJob = job
     }
 
     fun sendStagedFilesToInbox(target: VaultPairedTarget, senderName: String = "", note: String = "", uploadPin: String = "") {
@@ -1930,15 +2164,22 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun cancelActiveBeam() {
+        val beamMode = _activeBeam.value?.mode
         knockCountdownJob?.cancel()
         knockCountdownJob = null
-        if (_activeBeam.value?.mode == "knock" || p2pManager.state.value.isActive) {
-            p2pManager.cancel()
+        fallbackBeamJob?.cancel()
+        fallbackBeamJob = null
+        if (beamMode == "fallback" || beamMode == "knock") {
+            transfers.cancelCurrentTransfer()
         }
-        if (_activeBeam.value?.mode == "lan" || lanDirectTransfer.transferState.value.isActive) {
+        if (beamMode == "knock" || p2pManager.state.value.isActive) {
+            p2pManager.reset()
+        }
+        if (beamMode == "lan" || lanDirectTransfer.transferState.value.isActive) {
             lanDirectTransfer.cancelTransfer()
             lanDirectTransfer.resetState()
         }
+        _sendBusy.value = false
         _activeBeam.value = null
     }
 
@@ -1950,8 +2191,22 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         clearOwnerInboxKeys(_ownerInbox.value)
         clearPersonalInboxKeys(_personalInboxState.value)
         _openPreview.value?.clearKey()
+        openLoadJob?.cancel()
+        openLoadJob = null
+        receiveLoadJob?.cancel()
+        receiveLoadJob = null
         pairPollJob?.cancel()
+        pairCompleteJob?.cancel()
+        pairCompleteJob = null
+        pendingPairLink?.pairKey?.fill(0)
+        pendingPairLink = null
+        inboxSyncJob?.cancel()
+        inboxSyncJob = null
+        fallbackBeamJob?.cancel()
+        fallbackBeamJob = null
         knockPollJob?.cancel()
+        knockAutoDismissJob?.cancel()
+        knockAutoDismissJob = null
         knockCountdownJob?.cancel()
         lanDiscovery.stop()
         lanDirectTransfer.stopAll()
@@ -1959,9 +2214,12 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         _plusStatus.value = null
         _ownerInbox.value = null
         _personalInboxState.value = null
+        _personalInboxFeedback.value = null
         _externalInboxState.value = null
         _twoWayPairHost.value = null
         _inboxSyncShare.value = null
+        _inboxSyncBusy.value = false
+        _inboxSyncError.value = null
         _activeBeam.value = null
         _incomingKnock.value = null
         dismissedKnockIds.clear()
@@ -1981,7 +2239,11 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun createPersonalInbox(displayName: String, uploadPin: String, onSuccess: () -> Unit = {}) {
-        if (_receiveBusy.value) return
+        if (!ensureVaultWritable()) return
+        if (_receiveBusy.value || activeTransfer.value != null) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
         val origin = vaultState.value.serverUrl
         val isPlus = plusTokenFor(origin) != null
         val maxInboxes = if (isPlus) 5 else 1
@@ -1995,47 +2257,64 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         }
         _receiveBusy.value = true
         viewModelScope.launch {
-            runCatching {
-                transfers.createPersonalInbox(
-                    client = clientFor(origin),
-                    origin = origin,
-                    displayName = displayName,
-                    uploadPin = uploadPin,
-                    plusToken = plusTokenFor(origin),
-                )
-            }.onSuccess { entry ->
-                safeVaultWrite { vault.addOrUpdateInbox(entry) }
-                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
-                syncLanRuntime()
-                startKnockPollingLoop()
-                openSavedPersonalInbox(entry)
-                _message.value = "Personal Sealed Inbox created."
-                onSuccess()
-            }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not create personal inbox.")
+            var created = false
+            try {
+                runCatching {
+                    transfers.createPersonalInbox(
+                        client = clientFor(origin),
+                        origin = origin,
+                        displayName = displayName,
+                        uploadPin = uploadPin,
+                        plusToken = plusTokenFor(origin),
+                    )
+                }.onSuccess { entry ->
+                    if (!safeVaultWrite { vault.addOrUpdateInbox(entry) }) return@onSuccess
+                    InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                    syncLanRuntime()
+                    startKnockPollingLoop()
+                    openSavedPersonalInbox(entry)
+                    _message.value = "Personal Sealed Inbox created."
+                    onSuccess()
+                    created = true
+                }.onFailure { err ->
+                    if (err !is CancellationException) {
+                        _message.value = friendlyError(err, "Could not create personal inbox.")
+                    }
+                }
+            } finally {
+                _receiveBusy.value = false
             }
-            _receiveBusy.value = false
+            if (created) maybeCompletePendingPair()
         }
     }
 
     fun importPersonalInboxOwnerLink(link: SealDropLink.InboxOwner, onSuccess: () -> Unit = {}) {
+        if (!ensureVaultWritable()) return
         _selectedTab.value = SealTab.RECEIVE
         _receiveBusy.value = true
         viewModelScope.launch {
-            runCatching {
-                transfers.importPersonalInboxOwnerLink(clientFor(link.origin), link)
-            }.onSuccess { entry ->
-                safeVaultWrite { vault.addOrUpdateInbox(entry) }
-                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
-                syncLanRuntime()
-                startKnockPollingLoop()
-                openSavedPersonalInbox(entry)
-                _message.value = "Personal Sealed Inbox loaded."
-                onSuccess()
-            }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not open personal inbox.")
+            var imported = false
+            try {
+                runCatching {
+                    transfers.importPersonalInboxOwnerLink(clientFor(link.origin), link)
+                }.onSuccess { entry ->
+                    if (!safeVaultWrite { vault.addOrUpdateInbox(entry) }) return@onSuccess
+                    InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                    syncLanRuntime()
+                    startKnockPollingLoop()
+                    openSavedPersonalInbox(entry)
+                    _message.value = "Personal Sealed Inbox loaded."
+                    onSuccess()
+                    imported = true
+                }.onFailure { err ->
+                    if (err !is CancellationException) {
+                        _message.value = friendlyError(err, "Could not open personal inbox.")
+                    }
+                }
+            } finally {
+                _receiveBusy.value = false
             }
-            _receiveBusy.value = false
+            if (imported) maybeCompletePendingPair()
         }
     }
 
@@ -2049,10 +2328,14 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun openSavedPersonalInbox(entry: VaultInboxEntry) {
+        receiveLoadJob?.cancel()
         _selectedTab.value = SealTab.RECEIVE
         _externalDrop.value = null
         _externalInboxState.value = null
+        clearOwnerInboxKeys(_ownerInbox.value)
+        _ownerInbox.value = null
         clearPersonalInboxKeys(_personalInboxState.value)
+        _personalInboxFeedback.value = null
         _personalInboxState.value = OpenPersonalInboxState(
             origin = entry.origin,
             inboxId = entry.inboxId,
@@ -2068,8 +2351,10 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
 
     fun refreshOpenPersonalInbox() {
         val current = _personalInboxState.value ?: return
+        receiveLoadJob?.cancel()
         _personalInboxState.value = current.copy(isLoading = true, error = null)
-        viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 transfers.fetchPersonalInboxFiles(
                     client = clientFor(current.origin),
@@ -2078,37 +2363,54 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                     ownerToken = current.ownerToken,
                 )
             }.onSuccess { res ->
-                clearPersonalInboxKeys(_personalInboxState.value)
-                _personalInboxState.value = _personalInboxState.value?.copy(
-                    status = res.status,
-                    files = res.files,
-                    failedCount = res.failedCount,
-                    isLoading = false,
-                    error = null,
-                )
-                safeVaultWrite {
-                    vault.updateInboxMeta(
-                        inboxId = current.inboxId,
-                        displayName = res.status.displayName,
-                        isPaused = res.status.isPaused,
-                        requiresPin = res.status.requiresPin,
-                        pendingFileCount = res.status.fileCount,
+                val active = _personalInboxState.value
+                if (active != null && active.inboxId == current.inboxId && active.origin == current.origin && receiveLoadJob === job) {
+                    clearPersonalInboxKeys(active)
+                    _personalInboxState.value = active.copy(
+                        status = res.status,
+                        files = res.files,
+                        failedCount = res.failedCount,
+                        isLoading = false,
+                        error = null,
+                    )
+                    if (!vaultLoadFailed.value) {
+                        safeVaultWrite {
+                            vault.updateInboxMeta(
+                                inboxId = current.inboxId,
+                                displayName = res.status.displayName,
+                                isPaused = res.status.isPaused,
+                                requiresPin = res.status.requiresPin,
+                                pendingFileCount = res.status.fileCount,
+                            )
+                        }
+                    }
+                    inboxPollPrefs.edit().putInt(InboxPollWorker.countPrefKey(current.inboxId), res.status.fileCount).apply()
+                    _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
+                } else {
+                    res.files.forEach { it.clearKey() }
+                }
+            }.onFailure { err ->
+                val active = _personalInboxState.value
+                if (active != null && active.inboxId == current.inboxId && active.origin == current.origin && receiveLoadJob === job) {
+                    _personalInboxState.value = active.copy(
+                        isLoading = false,
+                        error = if (err is CancellationException) null else friendlyError(err, "Could not load personal inbox."),
                     )
                 }
-                inboxPollPrefs.edit().putInt("count_${current.inboxId}", res.status.fileCount).apply()
-                _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
-            }.onFailure { err ->
-                _personalInboxState.value = _personalInboxState.value?.copy(
-                    isLoading = false,
-                    error = friendlyError(err, "Could not load personal inbox."),
-                )
             }
         }
+        receiveLoadJob = job
     }
 
     fun downloadPersonalInboxFile(file: DecryptedInboxFile) {
         val current = _personalInboxState.value ?: return
-        if (_downloadingFileId.value != null) return
+        if (_downloadingFileId.value != null || _receiveBusy.value || activeTransfer.value != null) {
+            if (activeTransfer.value != null) {
+                _message.value = "Another transfer is already in progress."
+            }
+            return
+        }
+        _receiveBusy.value = true
         _downloadingFileId.value = file.entry.fileId
         viewModelScope.launch {
             runCatching {
@@ -2117,9 +2419,12 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 _lastDownload.value = saved
                 _message.value = "Saved ${saved.filename}"
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Download failed.")
+                if (err !is CancellationException) {
+                    _message.value = friendlyError(err, "Download failed.")
+                }
             }
             _downloadingFileId.value = null
+            _receiveBusy.value = false
         }
     }
 
@@ -2136,11 +2441,16 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 }
                 _personalInboxState.value = _personalInboxState.value?.copy(files = remaining, status = nextStatus)
                 if (nextStatus != null) {
-                    safeVaultWrite { vault.updateInboxMeta(current.inboxId, pendingFileCount = nextStatus.fileCount) }
+                    inboxPollPrefs.edit().putInt(InboxPollWorker.countPrefKey(current.inboxId), nextStatus.fileCount).apply()
+                    if (!vaultLoadFailed.value) {
+                        safeVaultWrite { vault.updateInboxMeta(current.inboxId, pendingFileCount = nextStatus.fileCount) }
+                    }
                 }
                 _message.value = "File deleted."
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not delete file.")
+                if (err !is CancellationException) {
+                    _message.value = friendlyError(err, "Could not delete file.")
+                }
             }
         }
     }
@@ -2158,10 +2468,14 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 )
             }.onSuccess { updated ->
                 _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
-                safeVaultWrite { vault.updateInboxMeta(current.inboxId, isPaused = updated.isPaused) }
-                _message.value = if (updated.isPaused) "Inbox paused." else "Inbox resumed."
+                if (!vaultLoadFailed.value) {
+                    safeVaultWrite { vault.updateInboxMeta(current.inboxId, isPaused = updated.isPaused) }
+                }
+                _personalInboxFeedback.value = if (updated.isPaused) "Inbox paused." else "Inbox resumed."
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not update inbox.")
+                if (err !is CancellationException) {
+                    _personalInboxFeedback.value = friendlyError(err, "Could not update inbox.")
+                }
             }
         }
     }
@@ -2180,10 +2494,14 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 )
             }.onSuccess { updated ->
                 _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
-                safeVaultWrite { vault.updateInboxMeta(current.inboxId, displayName = updated.displayName) }
-                _message.value = "Inbox renamed."
+                if (!vaultLoadFailed.value) {
+                    safeVaultWrite { vault.updateInboxMeta(current.inboxId, displayName = updated.displayName) }
+                }
+                _personalInboxFeedback.value = "Inbox renamed."
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not rename inbox.")
+                if (err !is CancellationException) {
+                    _personalInboxFeedback.value = friendlyError(err, "Could not rename inbox.")
+                }
             }
         }
     }
@@ -2201,37 +2519,51 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 )
             }.onSuccess { updated ->
                 _personalInboxState.value = _personalInboxState.value?.copy(status = updated)
-                safeVaultWrite { vault.updateInboxMeta(current.inboxId, requiresPin = updated.requiresPin) }
-                _message.value = if (clearPin) "Upload PIN removed." else "Upload PIN updated."
+                if (!vaultLoadFailed.value) {
+                    safeVaultWrite { vault.updateInboxMeta(current.inboxId, requiresPin = updated.requiresPin) }
+                }
+                _personalInboxFeedback.value = if (clearPin) "Upload PIN removed." else "Upload PIN updated."
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not update PIN.")
+                if (err !is CancellationException) {
+                    _personalInboxFeedback.value = friendlyError(err, "Could not update PIN.")
+                }
             }
         }
     }
 
     fun burnPersonalInbox() {
+        if (!ensureVaultWritable()) return
         val current = _personalInboxState.value ?: return
         viewModelScope.launch {
             runCatching {
                 transfers.burnPersonalInbox(clientFor(current.origin), current.inboxId, current.ownerToken)
             }.onSuccess {
+                receiveLoadJob?.cancel()
+                receiveLoadJob = null
                 clearPersonalInboxKeys(_personalInboxState.value)
                 _personalInboxState.value = null
+                _personalInboxFeedback.value = null
                 _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
                 inboxPollPrefs.edit().remove(InboxPollWorker.countPrefKey(current.inboxId)).apply()
-                safeVaultWrite { vault.removeInbox(current.inboxId) }
-                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
-                syncLanRuntime()
-                _message.value = "Personal Sealed Inbox permanently burned."
+                if (safeVaultWrite { vault.removeInbox(current.inboxId) }) {
+                    InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                    syncLanRuntime()
+                    _message.value = "Personal Sealed Inbox permanently burned."
+                }
             }.onFailure { err ->
-                _message.value = friendlyError(err, "Could not burn inbox.")
+                if (err !is CancellationException) {
+                    _message.value = friendlyError(err, "Could not burn inbox.")
+                }
             }
         }
     }
 
     fun closePersonalInbox() {
+        receiveLoadJob?.cancel()
+        receiveLoadJob = null
         clearPersonalInboxKeys(_personalInboxState.value)
         _personalInboxState.value = null
+        _personalInboxFeedback.value = null
     }
 
     fun pollPersonalInboxSummaries() {
@@ -2243,18 +2575,22 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 val summary = runCatching {
                     transfers.getPersonalInboxSummary(clientFor(entry.origin), entry.inboxId, entry.ownerToken)
                 }.getOrNull() ?: continue
+                val count = summary.fileCount.coerceAtLeast(0)
                 val key = InboxPollWorker.countPrefKey(entry.inboxId)
                 val lastKnown = inboxPollPrefs.getInt(key, entry.pendingFileCount)
-                if (summary.fileCount > lastKnown) {
-                    val delta = summary.fileCount - lastKnown
+                if (count > lastKnown) {
+                    val delta = count - lastKnown
                     val updatedUnread = (nextUnread[entry.inboxId] ?: 0) + delta
                     nextUnread[entry.inboxId] = updatedUnread
-                    inboxPollPrefs.edit().putInt(key, summary.fileCount).apply()
+                    inboxPollPrefs.edit().putInt(key, count).apply()
                     notifyInboxFilesArrived(entry.inboxId, entry.displayName, delta)
-                } else if (summary.fileCount < lastKnown) {
-                    inboxPollPrefs.edit().putInt(key, summary.fileCount.coerceAtLeast(0)).apply()
-                    nextUnread[entry.inboxId] = (nextUnread[entry.inboxId] ?: 0).coerceAtMost(summary.fileCount.coerceAtLeast(0))
+                } else if (count < lastKnown) {
+                    inboxPollPrefs.edit().putInt(key, count).apply()
+                    nextUnread[entry.inboxId] = (nextUnread[entry.inboxId] ?: 0).coerceAtMost(count)
                     if (nextUnread[entry.inboxId] == 0) nextUnread.remove(entry.inboxId)
+                }
+                if (count != entry.pendingFileCount && !vaultLoadFailed.value) {
+                    safeVaultWrite { vault.updateInboxMeta(entry.inboxId, pendingFileCount = count) }
                 }
             }
             _unreadInboxCounts.value = nextUnread
@@ -2266,8 +2602,11 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun openDomainInbox(origin: String, domain: String) {
+        receiveLoadJob?.cancel()
         _selectedTab.value = SealTab.RECEIVE
+        clearOwnerInboxKeys(_ownerInbox.value)
         _ownerInbox.value = null
+        clearPersonalInboxKeys(_personalInboxState.value)
         _personalInboxState.value = null
         _externalDrop.value = null
         _externalInboxState.value = ExternalInboxUploadState(
@@ -2276,50 +2615,65 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             verifiedDomain = domain,
             isLoading = true,
         )
-        viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 transfers.resolveDomainInbox(clientFor(origin), domain)
             }.onSuccess { resolved ->
-                val computedFp = SealDropLinks.computePublicKeyFingerprint(resolved.publicKey)
-                val mismatch = computedFp != resolved.fingerprint
-                val unavailable = when {
-                    mismatch -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
-                    !resolved.isAccepting -> when (resolved.unavailableReason) {
-                        "paused" -> "This Personal Sealed Inbox is paused by its owner."
-                        "inactive" -> "This inbox was automatically paused due to owner inactivity."
-                        "full" -> "This inbox is temporarily full."
-                        else -> "This inbox is not accepting files right now."
+                val active = _externalInboxState.value
+                if (active != null && active.verifiedDomain == domain && active.origin == origin && receiveLoadJob === job) {
+                    val computedFp = SealDropLinks.computePublicKeyFingerprint(resolved.publicKey)
+                    val mismatch = computedFp != resolved.fingerprint
+                    val unavailable = when {
+                        mismatch -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
+                        !resolved.isAccepting -> when (resolved.unavailableReason) {
+                            "paused" -> "This Personal Sealed Inbox is paused by its owner."
+                            "inactive" -> "This inbox was automatically paused due to owner inactivity."
+                            "full" -> "This inbox is temporarily full."
+                            else -> "This inbox is not accepting files right now."
+                        }
+                        else -> null
                     }
-                    else -> null
+                    _externalInboxState.value = active.copy(
+                        inboxId = resolved.inboxId,
+                        pinnedFingerprint = resolved.fingerprint,
+                        verifiedDomain = resolved.domain,
+                        info = resolved.asPublicInfo(),
+                        computedFingerprint = computedFp,
+                        fingerprintMismatch = mismatch,
+                        unavailableMessage = unavailable,
+                        isLoading = false,
+                    )
                 }
-                _externalInboxState.value = _externalInboxState.value?.copy(
-                    inboxId = resolved.inboxId,
-                    pinnedFingerprint = resolved.fingerprint,
-                    verifiedDomain = resolved.domain,
-                    info = resolved.asPublicInfo(),
-                    computedFingerprint = computedFp,
-                    fingerprintMismatch = mismatch,
-                    unavailableMessage = unavailable,
-                    isLoading = false,
-                )
             }.onFailure { err ->
-                val msg = when ((err as? SealDropApiException)?.errorCode) {
-                    "fingerprint_mismatch" -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
-                    "dns_record_not_found" -> "No _sealdrop.$domain DNS TXT record was found."
-                    else -> friendlyError(err, "Could not resolve _sealdrop.$domain.")
+                val active = _externalInboxState.value
+                if (active != null && active.verifiedDomain == domain && active.origin == origin && receiveLoadJob === job) {
+                    if (err is CancellationException) {
+                        _externalInboxState.value = active.copy(isLoading = false)
+                    } else {
+                        val msg = when ((err as? SealDropApiException)?.errorCode) {
+                            "fingerprint_mismatch" -> "Security warning: DNS TXT fingerprint does not match the server public key. Upload is blocked."
+                            "dns_record_not_found" -> "No _sealdrop.$domain DNS TXT record was found."
+                            else -> friendlyError(err, "Could not resolve _sealdrop.$domain.")
+                        }
+                        _externalInboxState.value = active.copy(
+                            isLoading = false,
+                            fingerprintMismatch = (err as? SealDropApiException)?.errorCode == "fingerprint_mismatch",
+                            error = msg,
+                        )
+                    }
                 }
-                _externalInboxState.value = _externalInboxState.value?.copy(
-                    isLoading = false,
-                    fingerprintMismatch = (err as? SealDropApiException)?.errorCode == "fingerprint_mismatch",
-                    error = msg,
-                )
             }
         }
+        receiveLoadJob = job
     }
 
     fun openExternalInbox(origin: String, inboxId: String, pinnedFingerprint: String?) {
+        receiveLoadJob?.cancel()
         _selectedTab.value = SealTab.RECEIVE
+        clearOwnerInboxKeys(_ownerInbox.value)
         _ownerInbox.value = null
+        clearPersonalInboxKeys(_personalInboxState.value)
         _personalInboxState.value = null
         _externalDrop.value = null
         _externalInboxState.value = ExternalInboxUploadState(
@@ -2328,36 +2682,44 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
             pinnedFingerprint = pinnedFingerprint,
             isLoading = true,
         )
-        viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch {
             runCatching {
                 transfers.loadPersonalInboxPublicInfo(clientFor(origin), inboxId)
             }.onSuccess { info ->
-                val computedFp = SealDropLinks.computePublicKeyFingerprint(info.publicKey)
-                val mismatch = !pinnedFingerprint.isNullOrBlank() && pinnedFingerprint != computedFp
-                val unavailable = when {
-                    mismatch -> "Security warning: server public key does not match the pinned fingerprint (#fp=). Upload is blocked."
-                    !info.isAccepting -> when (info.unavailableReason) {
-                        "paused" -> "This Personal Sealed Inbox is paused by its owner."
-                        "inactive" -> "This inbox was automatically paused due to owner inactivity."
-                        "full" -> "This inbox is temporarily full."
-                        else -> "This inbox is not accepting files right now."
+                val active = _externalInboxState.value
+                if (active != null && active.inboxId == inboxId && active.origin == origin && receiveLoadJob === job) {
+                    val computedFp = SealDropLinks.computePublicKeyFingerprint(info.publicKey)
+                    val mismatch = !pinnedFingerprint.isNullOrBlank() && pinnedFingerprint != computedFp
+                    val unavailable = when {
+                        mismatch -> "Security warning: server public key does not match the pinned fingerprint (#fp=). Upload is blocked."
+                        !info.isAccepting -> when (info.unavailableReason) {
+                            "paused" -> "This Personal Sealed Inbox is paused by its owner."
+                            "inactive" -> "This inbox was automatically paused due to owner inactivity."
+                            "full" -> "This inbox is temporarily full."
+                            else -> "This inbox is not accepting files right now."
+                        }
+                        else -> null
                     }
-                    else -> null
+                    _externalInboxState.value = active.copy(
+                        info = info,
+                        computedFingerprint = computedFp,
+                        fingerprintMismatch = mismatch,
+                        unavailableMessage = unavailable,
+                        isLoading = false,
+                    )
                 }
-                _externalInboxState.value = _externalInboxState.value?.copy(
-                    info = info,
-                    computedFingerprint = computedFp,
-                    fingerprintMismatch = mismatch,
-                    unavailableMessage = unavailable,
-                    isLoading = false,
-                )
             }.onFailure { err ->
-                _externalInboxState.value = _externalInboxState.value?.copy(
-                    isLoading = false,
-                    error = friendlyError(err, "Could not load Personal Sealed Inbox."),
-                )
+                val active = _externalInboxState.value
+                if (active != null && active.inboxId == inboxId && active.origin == origin && receiveLoadJob === job) {
+                    _externalInboxState.value = active.copy(
+                        isLoading = false,
+                        error = if (err is CancellationException) null else friendlyError(err, "Could not load Personal Sealed Inbox."),
+                    )
+                }
             }
         }
+        receiveLoadJob = job
     }
 
     fun openPairedTarget(target: VaultPairedTarget) {
@@ -2365,9 +2727,15 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     }
 
     fun removePairedTarget(inboxId: String) {
-        safeVaultWrite { vault.removePairedTarget(inboxId) }
-        syncLanRuntime()
-        _message.value = "Device removed from paired targets."
+        if (safeVaultWrite { vault.removePairedTarget(inboxId) }) {
+            syncLanRuntime()
+            val msg = app.getString(R.string.settings_paired_removed)
+            if (_showSettings.value) {
+                _settingsFeedback.value = msg
+            } else {
+                _message.value = msg
+            }
+        }
     }
 
     fun togglePairExternalInbox() {
@@ -2377,8 +2745,10 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
         if (current.fingerprintMismatch) return
         val exists = vaultState.value.pairedTargets.any { it.inboxId == current.inboxId }
         if (exists) {
-            safeVaultWrite { vault.removePairedTarget(current.inboxId) }
-            _message.value = "Device unpaired."
+            if (safeVaultWrite { vault.removePairedTarget(current.inboxId) }) {
+                syncLanRuntime()
+                _message.value = "Device unpaired."
+            }
         } else {
             val target = VaultPairedTarget(
                 inboxId = current.inboxId,
@@ -2390,9 +2760,10 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 requiresPin = info.requiresPin,
                 pairedAtEpochMs = System.currentTimeMillis(),
             )
-            safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
-            syncLanRuntime()
-            _message.value = "Paired ${info.displayName} for 1-tap sending."
+            if (safeVaultWrite { vault.addOrUpdatePairedTarget(target) }) {
+                syncLanRuntime()
+                _message.value = "Paired ${info.displayName} for 1-tap sending."
+            }
         }
     }
 
@@ -2421,7 +2792,7 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
     fun uploadExternalInbox() {
         val current = _externalInboxState.value ?: return
         val info = current.info ?: return
-        if (current.files.isEmpty() || _receiveBusy.value || current.fingerprintMismatch) return
+        if (current.files.isEmpty() || _receiveBusy.value || activeTransfer.value != null || current.fingerprintMismatch) return
         _receiveBusy.value = true
         viewModelScope.launch {
             runCatching {
@@ -2446,29 +2817,40 @@ class SealDropViewModel(application: android.app.Application) : AndroidViewModel
                 )
                 _message.value = "Delivered to ${info.displayName}"
             }.onFailure { err ->
-                val msg = when ((err as? SealDropApiException)?.errorCode) {
-                    "pin_required" -> "This inbox requires an upload PIN."
-                    "invalid_pin" -> "Incorrect upload PIN."
-                    "too_many_pin_attempts" -> "Too many incorrect PIN attempts. Please wait 15 minutes."
-                    "inbox_paused" -> "This inbox is paused by its owner."
-                    "inbox_inactive" -> "This inbox was paused due to inactivity."
-                    "inbox_full" -> "This inbox is temporarily full."
-                    else -> friendlyError(err, "Upload failed.")
+                if (err !is CancellationException) {
+                    val msg = when ((err as? SealDropApiException)?.errorCode) {
+                        "pin_required" -> "This inbox requires an upload PIN."
+                        "invalid_pin" -> "Incorrect upload PIN."
+                        "too_many_pin_attempts" -> "Too many incorrect PIN attempts. Please wait 15 minutes."
+                        "inbox_paused" -> "This inbox is paused by its owner."
+                        "inbox_inactive" -> "This inbox was paused due to inactivity."
+                        "inbox_full" -> "This inbox is temporarily full."
+                        else -> friendlyError(err, "Upload failed.")
+                    }
+                    _externalInboxState.value = _externalInboxState.value?.copy(error = msg)
                 }
-                _externalInboxState.value = _externalInboxState.value?.copy(error = msg)
             }
             _receiveBusy.value = false
         }
     }
 
     fun closeExternalInbox() {
+        receiveLoadJob?.cancel()
+        receiveLoadJob = null
         _externalInboxState.value = null
     }
 
     override fun onCleared() {
-        loadJob?.cancel()
+        openLoadJob?.cancel()
+        receiveLoadJob?.cancel()
         pairPollJob?.cancel()
+        pairCompleteJob?.cancel()
+        pendingPairLink?.pairKey?.fill(0)
+        pendingPairLink = null
+        inboxSyncJob?.cancel()
+        fallbackBeamJob?.cancel()
         knockPollJob?.cancel()
+        knockAutoDismissJob?.cancel()
         knockCountdownJob?.cancel()
         lanDiscovery.stop()
         lanDirectTransfer.stopAll()

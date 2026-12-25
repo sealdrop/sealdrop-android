@@ -60,8 +60,10 @@ class LanDiscoveryManager(
     private var advertisedServiceName: String? = null
     private var advertisedBucket: Long? = null
     private var advertisedPort: Int? = null
+    private var advertisedFingerprint: String? = null
     private var isDiscovering: Boolean = false
 
+    private val discoveredServices = LinkedHashMap<String, NsdServiceInfo>()
     private val pendingResolves = ArrayDeque<Pair<NsdServiceInfo, String>>()
     private var resolveInFlight: Boolean = false
 
@@ -71,18 +73,21 @@ class LanDiscoveryManager(
         listenPort: Int?,
         pairedTargets: List<VaultPairedTarget>,
     ) {
-        val shouldRun = synchronized(lock) {
+        val (shouldRun, pairedChanged) = synchronized(lock) {
+            val prevPairedKeys = this.pairedTargets.map { it.inboxId to it.fingerprint }
+            val nextPairedKeys = pairedTargets.map { it.inboxId to it.fingerprint }
             this.enabled = enabled
             this.ownInbox = ownInbox
             this.listenPort = listenPort
             this.pairedTargets = pairedTargets
-            enabled
+            enabled to (prevPairedKeys != nextPairedKeys)
         }
         if (!shouldRun) {
             stop()
             return
         }
         if (nsdManager == null) return
+        ensureRotationLoop()
         if (!isLocalNetworkConnected()) {
             stopDiscoveryAndRegistrationLocked(clearPeers = true)
             return
@@ -90,7 +95,10 @@ class LanDiscoveryManager(
         acquireMulticastLock()
         ensureDiscovery()
         ensureRegistration()
-        ensureRotationLoop()
+        if (pairedChanged) {
+            pruneUnpairedPeers()
+            rematchCachedServices()
+        }
     }
 
     fun stop() {
@@ -103,11 +111,13 @@ class LanDiscoveryManager(
     private fun stopDiscoveryAndRegistrationLocked(clearPeers: Boolean) {
         val mgr = nsdManager
         val reg = synchronized(lock) {
+            discoveredServices.clear()
             pendingResolves.clear()
             resolveInFlight = false
             advertisedServiceName = null
             advertisedBucket = null
             advertisedPort = null
+            advertisedFingerprint = null
             val r = registrationListener
             registrationListener = null
             r
@@ -172,6 +182,7 @@ class LanDiscoveryManager(
                     stopDiscoveryAndRegistrationLocked(clearPeers = true)
                     continue
                 }
+                acquireMulticastLock()
                 ensureDiscovery()
                 ensureRegistration()
                 pruneStalePeers()
@@ -193,8 +204,14 @@ class LanDiscoveryManager(
                 advertisedServiceName = null
                 advertisedBucket = null
                 advertisedPort = null
+                advertisedFingerprint = null
                 Quad(null, null, false, old)
-            } else if (advertisedBucket == currentBucket && advertisedPort == p && registrationListener != null) {
+            } else if (
+                advertisedBucket == currentBucket &&
+                advertisedPort == p &&
+                advertisedFingerprint == i.fingerprint &&
+                registrationListener != null
+            ) {
                 Quad(i, p, false, null)
             } else {
                 val old = registrationListener
@@ -231,6 +248,7 @@ class LanDiscoveryManager(
                         advertisedServiceName = null
                         advertisedBucket = null
                         advertisedPort = null
+                        advertisedFingerprint = null
                     }
                 }
             }
@@ -245,6 +263,7 @@ class LanDiscoveryManager(
             advertisedServiceName = serviceName
             advertisedBucket = currentBucket
             advertisedPort = port
+            advertisedFingerprint = inbox.fingerprint
         }
         runCatching {
             mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
@@ -255,6 +274,7 @@ class LanDiscoveryManager(
                     advertisedServiceName = null
                     advertisedBucket = null
                     advertisedPort = null
+                    advertisedFingerprint = null
                 }
             }
         }
@@ -328,12 +348,54 @@ class LanDiscoveryManager(
             if (!enabled) return
             val selfName = advertisedServiceName
             if (selfName != null && foundName.equals(selfName, ignoreCase = true)) return
+            val cacheKey = foundName.lowercase()
+            if (discoveredServices.size >= MAX_CACHED_SERVICES && cacheKey !in discoveredServices) {
+                val oldestKey = discoveredServices.keys.firstOrNull()
+                if (oldestKey != null) discoveredServices.remove(oldestKey)
+            }
+            discoveredServices[cacheKey] = serviceInfo
             pairedTargets.firstOrNull { target ->
                 LanBeaconCrypto.matchesServiceName(foundName, target.fingerprint, nowSec)
             }?.inboxId
         } ?: return
 
         enqueueResolve(serviceInfo, matchedInboxId)
+    }
+
+    private fun pruneUnpairedPeers() {
+        val nowSec = System.currentTimeMillis() / 1000L
+        synchronized(lock) {
+            val current = _nearbyDevices.value
+            if (current.isEmpty()) return
+            val next = current.filter { (inboxId, endpoint) ->
+                val target = pairedTargets.firstOrNull { it.inboxId == inboxId } ?: return@filter false
+                LanBeaconCrypto.matchesServiceName(endpoint.serviceName, target.fingerprint, nowSec)
+            }
+            if (next.size != current.size) {
+                _nearbyDevices.value = next
+            }
+        }
+    }
+
+    private fun rematchCachedServices() {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val toResolve = synchronized(lock) {
+            if (!enabled || discoveredServices.isEmpty() || pairedTargets.isEmpty()) return
+            val selfName = advertisedServiceName
+            val existing = _nearbyDevices.value
+            buildList {
+                for (info in discoveredServices.values) {
+                    val name = info.serviceName ?: continue
+                    if (selfName != null && name.equals(selfName, ignoreCase = true)) continue
+                    val matched = pairedTargets.firstOrNull { target ->
+                        LanBeaconCrypto.matchesServiceName(name, target.fingerprint, nowSec)
+                    } ?: continue
+                    if (existing[matched.inboxId]?.serviceName?.equals(name, ignoreCase = true) == true) continue
+                    add(info to matched.inboxId)
+                }
+            }
+        }
+        toResolve.forEach { (info, inboxId) -> enqueueResolve(info, inboxId) }
     }
 
     private fun enqueueResolve(serviceInfo: NsdServiceInfo, inboxId: String) {
@@ -414,6 +476,7 @@ class LanDiscoveryManager(
     private fun handleServiceLost(serviceInfo: NsdServiceInfo) {
         val lostName = serviceInfo.serviceName ?: return
         synchronized(lock) {
+            discoveredServices.remove(lostName.lowercase())
             val current = _nearbyDevices.value
             val filtered = current.filterValues { !it.serviceName.equals(lostName, ignoreCase = true) }
             if (filtered.size != current.size) {
@@ -444,5 +507,6 @@ class LanDiscoveryManager(
     companion object {
         private const val ROTATION_CHECK_MS = 60_000L
         private const val PEER_STALE_MS = 10 * 60_000L
+        private const val MAX_CACHED_SERVICES = 128
     }
 }

@@ -118,7 +118,13 @@ class DeviceMeshCryptoTest {
         val syncLink = SealDropLinks.buildSyncLink(code)
         assertTrue(syncLink.startsWith("sealdrop://link/sync?code="))
         assertEquals(code, SealDropLinks.extractSyncCode(syncLink))
+        assertEquals(code, SealDropLinks.extractSyncCode("SEALDROP://LINK/sync/?src=share&code=ABCDEF%20123%20456%20789"))
         assertNull(SealDropLinks.extractSyncCode("sealdrop://link/sync?code=invalid"))
+        assertNull(SealDropLinks.extractSyncCode("https://link/sync?code=ABCDEF%20123%20456%20789"))
+        assertNull(SealDropLinks.extractSyncCode("sealdrop://other/sync?code=ABCDEF%20123%20456%20789"))
+        assertNull(SealDropLinks.extractSyncCode("sealdrop://link/other?code=ABCDEF%20123%20456%20789"))
+        assertNull(SealDropLinks.extractSyncCode("sealdrop://link/sync?other=ABCDEF%20123%20456%20789"))
+        assertNull(SealDropLinks.extractSyncCode("plain text without sync code"))
     }
 
     @Test

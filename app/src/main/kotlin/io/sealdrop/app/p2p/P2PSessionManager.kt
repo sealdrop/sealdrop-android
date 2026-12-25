@@ -19,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -171,6 +173,7 @@ class P2PSessionManager(
     private val chainLock = Any()
     private val lowWaterLock = Any()
     private val lowWaterWaiters = mutableListOf<CompletableDeferred<Unit>>()
+    private var lowWaterGen: Long = 0L
 
     // Session runtime handles
     @Volatile private var sessionId: String = UUID.randomUUID().toString()
@@ -234,6 +237,7 @@ class P2PSessionManager(
     private var transferStarted: Boolean = false
     @Volatile private var acceptReceivedForEpoch: Boolean = false
     @Volatile private var eofSentForEpoch: Boolean = false
+    @Volatile private var finishingReceive: Boolean = false
     private var manifest: P2PFileManifest? = null
     private var accepted: Boolean = false
     private var expectedChunk: Int = 0
@@ -358,6 +362,10 @@ class P2PSessionManager(
             connectSocket(currentSession)
             onRoomCreated?.invoke(room.roomId, Base64Url.encode(masterKey))
         } catch (err: CancellationException) {
+            if (sessionId == currentSession && currentCoroutineContext().isActive) {
+                fail(err.message?.takeIf { it.isNotBlank() } ?: "Verification was cancelled.")
+                return
+            }
             throw err
         } catch (err: Throwable) {
             if (sessionId == currentSession) {
@@ -525,6 +533,7 @@ class P2PSessionManager(
             transferStarted = false
             acceptReceivedForEpoch = false
             eofSentForEpoch = false
+            finishingReceive = false
             manifest = null
             accepted = false
             expectedChunk = 0
@@ -695,6 +704,7 @@ class P2PSessionManager(
                 }
             }
             "peer_left" -> {
+                if (finishingReceive) return
                 if (_state.value.role == P2PRole.SENDING && eofSentForEpoch && channelOpened) return
                 fail("The other device left the P2P session.")
             }
@@ -845,6 +855,7 @@ class P2PSessionManager(
         webSocket = null
         wsAuthed = false
         counterpartPresent = false
+        if (finishingReceive) return
 
         if (code == 4001) {
             permanentlyClosed = true
@@ -1113,6 +1124,7 @@ class P2PSessionManager(
     }
 
     private fun handleConnectionStateChange(connState: String, iceState: String, session: String) {
+        if (finishingReceive) return
         lastConnectionState = connState
         lastIceState = iceState
         if (isConnectionHealthy()) {
@@ -1191,10 +1203,10 @@ class P2PSessionManager(
     }
 
     private fun startRecoveryDeadline(session: String) {
-        if (recoveryDeadlineJob != null) return
+        if (finishingReceive || recoveryDeadlineJob != null) return
         recoveryDeadlineJob = scope.launch {
             delay(RECOVERY_DEADLINE_MS)
-            if (session == sessionId && _state.value.isActive) {
+            if (session == sessionId && _state.value.isActive && !finishingReceive) {
                 fail("P2P connection could not recover.")
             }
         }
@@ -1249,7 +1261,7 @@ class P2PSessionManager(
     }
 
     private suspend fun handleDataChannelClose(session: String) {
-        if (session != sessionId || !_state.value.isActive) return
+        if (session != sessionId || !_state.value.isActive || finishingReceive) return
         if (permanentlyClosed) {
             fail("The other device disconnected.")
             return
@@ -1446,8 +1458,7 @@ class P2PSessionManager(
                     roomId = rid,
                     seq = ackSeq,
                 )
-                runCatching { transport?.sendFrames(listOf(ackFrame)) }
-
+                finishingReceive = true
                 val temp = receiveTempFile
                 val commitResult = if (verified && temp != null && temp.exists()) {
                     runCatching {
@@ -1460,6 +1471,7 @@ class P2PSessionManager(
                 } else {
                     null
                 }
+                runCatching { transport?.sendFrames(listOf(ackFrame)) }
                 delay(RECEIVER_ACK_FLUSH_MS)
                 cleanupTransportAndSockets(closeReason = "done", cancelMessageChain = false)
                 cleanupTempFiles()
@@ -1479,7 +1491,7 @@ class P2PSessionManager(
                 )
             }
         }.onFailure {
-            if (session == sessionId) fail("P2P receive verification failed.")
+            if (session == sessionId && !finishingReceive) fail("P2P receive verification failed.")
         }
     }
 
@@ -1534,13 +1546,14 @@ class P2PSessionManager(
                     batch.add(frame)
 
                     if (batch.size >= SEND_BATCH_SIZE || i == totalChunks - 1) {
+                        val genBeforeSend = synchronized(lowWaterLock) { lowWaterGen }
                         val buffered = activeTransport.sendFrames(batch.toList())
                         batch.clear()
                         val sentBytes = min(totalBytes, (i + 1).toLong() * P2PCrypto.CHUNK_SIZE_BYTES.toLong())
                         val pct = min(0.99f, (i + 1).toFloat() / maxOf(1, totalChunks).toFloat())
                         _state.value = _state.value.copy(bytesTransferred = sentBytes, progress = pct)
                         if (buffered > HIGH_WATER_BYTES) {
-                            awaitLowWater(session, epoch)
+                            awaitLowWater(session, epoch, genBeforeSend, activeTransport)
                         }
                     }
                 }
@@ -1573,23 +1586,43 @@ class P2PSessionManager(
         }
     }
 
-    private suspend fun awaitLowWater(session: String, epoch: Int) {
-        if (session != sessionId || generation != epoch || !_state.value.isActive) return
-        val waiter = CompletableDeferred<Unit>()
-        synchronized(lowWaterLock) {
-            lowWaterWaiters.add(waiter)
-        }
-        try {
-            waiter.await()
-        } finally {
-            synchronized(lowWaterLock) {
-                lowWaterWaiters.remove(waiter)
+    private suspend fun awaitLowWater(
+        session: String,
+        epoch: Int,
+        expectedGen: Long,
+        activeTransport: P2PWebRTCTransport,
+    ) {
+        val deadlineMs = System.currentTimeMillis() + LOW_WATER_MAX_WAIT_MS
+        var targetGen = expectedGen
+        while (session == sessionId && generation == epoch && _state.value.isActive) {
+            val waiter = synchronized(lowWaterLock) {
+                if (lowWaterGen != targetGen) return
+                CompletableDeferred<Unit>().also { lowWaterWaiters.add(it) }
             }
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                synchronized(lowWaterLock) { lowWaterWaiters.remove(waiter) }
+                return
+            }
+            val signaled = try {
+                withTimeoutOrNull(min(LOW_WATER_RECHECK_MS, remainingMs)) {
+                    waiter.await()
+                } != null
+            } finally {
+                synchronized(lowWaterLock) {
+                    lowWaterWaiters.remove(waiter)
+                }
+            }
+            if (signaled) return
+            val currentBuffered = runCatching { activeTransport.getBufferedAmount() }.getOrDefault(0)
+            if (currentBuffered <= HIGH_WATER_BYTES) return
+            targetGen = synchronized(lowWaterLock) { lowWaterGen }
         }
     }
 
     private fun wakeLowWaterWaiters() {
         val waiters = synchronized(lowWaterLock) {
+            lowWaterGen += 1L
             val copy = lowWaterWaiters.toList()
             lowWaterWaiters.clear()
             copy
@@ -1670,6 +1703,7 @@ class P2PSessionManager(
     }
 
     fun dispose() {
+        finishingReceive = false
         cleanupTransportAndSockets(closeReason = "done")
         cleanupTempFiles()
         roomKeys?.clear()
@@ -1686,6 +1720,8 @@ class P2PSessionManager(
 
     companion object {
         private const val HIGH_WATER_BYTES = 1_048_576
+        private const val LOW_WATER_RECHECK_MS = 250L
+        private const val LOW_WATER_MAX_WAIT_MS = 15_000L
         private const val SEND_BATCH_SIZE = 4
         private const val KEEPALIVE_INTERVAL_MS = 25_000L
         private const val PONG_TIMEOUT_MS = 3_000L

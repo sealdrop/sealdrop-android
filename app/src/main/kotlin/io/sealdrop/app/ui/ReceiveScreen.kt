@@ -1,5 +1,6 @@
 package io.sealdrop.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -133,6 +134,22 @@ fun ReceiveScreen(
         if (uris.isNotEmpty()) viewModel.setExternalDropFiles(uris)
     }
 
+    val hasOriginMatchedPlusToken = !vaultState.plusToken.isNullOrBlank() &&
+        (vaultState.plusTokenOrigin ?: vaultState.serverUrl).trimEnd('/')
+            .equals(vaultState.serverUrl.trimEnd('/'), ignoreCase = true)
+    val isPlus = plusStatus?.active == true || hasOriginMatchedPlusToken
+
+    BackHandler(
+        enabled = externalInbox != null || personalInbox != null || externalDrop != null || ownerInbox != null,
+    ) {
+        when {
+            externalInbox != null -> viewModel.closeExternalInbox()
+            personalInbox != null -> viewModel.closePersonalInbox()
+            externalDrop != null -> viewModel.closeExternalDrop()
+            ownerInbox != null -> viewModel.closeOwnerInbox()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -183,13 +200,6 @@ fun ReceiveScreen(
                 },
                 onRequestNotifications = onRequestNotifications,
             )
-            if (showLinkDevice) {
-                DeviceLinkModalSheet(
-                    sourceInbox = linkDeviceInbox,
-                    viewModel = viewModel,
-                    onDismiss = { showLinkDevice = false },
-                )
-            }
             Spacer(Modifier.height(16.dp))
             return@Column
         }
@@ -529,15 +539,17 @@ fun ReceiveScreen(
         if (showCreateInbox) {
             CreatePersonalInboxDialog(
                 initialMode = createInboxMode,
-                isPlus = plusStatus?.active == true,
+                isPlus = isPlus,
                 busy = busy,
                 onDismiss = { showCreateInbox = false },
                 onCreate = { name, pin ->
                     showCreateInbox = false
+                    onRequestNotifications()
                     viewModel.createPersonalInbox(name, pin)
                 },
                 onImport = { link ->
                     showCreateInbox = false
+                    onRequestNotifications()
                     viewModel.importPersonalInboxOwnerLinkFromText(link)
                 },
             )

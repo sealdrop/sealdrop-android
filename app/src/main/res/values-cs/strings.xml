@@ -171,4 +171,12 @@
     <string name="mesh_open_pair_ready">Párovací odkaz — připraven k obousměrnému spárování</string>
     <string name="mesh_open_sync_btn">Synchronizovat schránku</string>
     <string name="mesh_open_sync_ready">Odkaz pro synchronizaci schránky — připraven k importu</string>
+    <string name="vault_load_failed_banner">Šifrovaný trezor se nepodařilo odemknout. Stávající data byla zachována — trezor v Nastavení smažte jen pokud jej chcete resetovat.</string>
+    <string name="mesh_sync_retry">Zkusit znovu</string>
+    <string name="mesh_lan_receiving_title">Přijímám přes Wi-Fi…</string>
+    <string name="mesh_lan_connecting_status">Připojuji se přes Wi-Fi…</string>
+    <string name="mesh_lan_integrity_failed_msg">Přímý přenos přes Wi-Fi neprošel kontrolou integrity.</string>
+    <string name="inbox_unreadable_files_skipped">Přeskočeno nečitelných souborů: %1$d.</string>
+    <string name="mesh_pair_self_rejected">Zařízení nelze spárovat s jeho vlastní schránkou.</string>
+    <string name="mesh_pair_pending_after_inbox">Vytvořte nebo obnovte osobní zapečetěnou schránku pro automatické dokončení párování.</string>
 </resources>
