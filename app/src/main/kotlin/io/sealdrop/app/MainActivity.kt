@@ -37,11 +37,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -61,11 +64,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.sealdrop.app.auth.TurnstileOverlayHost
+import io.sealdrop.app.lan.LanTransferPhase
+import io.sealdrop.app.lan.LanTransferState
 import io.sealdrop.app.theme.AuroraBackground
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.GlassIconBadge
@@ -73,6 +79,7 @@ import io.sealdrop.app.theme.SealCard
 import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealDropTheme
+import io.sealdrop.app.theme.SealStatusBanner
 import io.sealdrop.app.ui.OpenScreen
 import io.sealdrop.app.ui.ReceiveScreen
 import io.sealdrop.app.ui.SendResultModalSheet
@@ -101,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val vaultState by viewModel.vaultState.collectAsState()
+            val vaultLoadFailed by viewModel.vaultLoadFailed.collectAsState()
             val selectedTab by viewModel.selectedTab.collectAsState()
             val showSettings by viewModel.showSettings.collectAsState()
             val activeTransfer by viewModel.activeTransfer.collectAsState()
@@ -159,20 +167,36 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     ) { innerPadding ->
-                        Box(modifier = Modifier.padding(innerPadding)) {
-                            when (selectedTab) {
-                                SealTab.SEND -> SendScreen(
-                                    viewModel = viewModel,
-                                    onRequestNotifications = ::maybeRequestNotificationPermission,
-                                )
-                                SealTab.RECEIVE -> ReceiveScreen(
-                                    viewModel = viewModel,
-                                    onRequestNotifications = ::maybeRequestNotificationPermission,
-                                )
-                                SealTab.OPEN -> OpenScreen(
-                                    viewModel = viewModel,
-                                    onRequestNotifications = ::maybeRequestNotificationPermission,
-                                )
+                        Column(modifier = Modifier.padding(innerPadding)) {
+                            if (vaultLoadFailed) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                                        .clickable(onClick = viewModel::openSettings),
+                                ) {
+                                    SealStatusBanner(
+                                        icon = Icons.Rounded.Warning,
+                                        text = stringResource(R.string.vault_load_failed_banner),
+                                        tint = SealColors.ErrorRed,
+                                    )
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                when (selectedTab) {
+                                    SealTab.SEND -> SendScreen(
+                                        viewModel = viewModel,
+                                        onRequestNotifications = ::maybeRequestNotificationPermission,
+                                    )
+                                    SealTab.RECEIVE -> ReceiveScreen(
+                                        viewModel = viewModel,
+                                        onRequestNotifications = ::maybeRequestNotificationPermission,
+                                    )
+                                    SealTab.OPEN -> OpenScreen(
+                                        viewModel = viewModel,
+                                        onRequestNotifications = ::maybeRequestNotificationPermission,
+                                    )
+                                }
                             }
                         }
                     }
@@ -228,6 +252,13 @@ class MainActivity : ComponentActivity() {
                                 viewModel.acceptIncomingBeam()
                             },
                             onDecline = viewModel::declineIncomingBeam,
+                        )
+                    }
+
+                    if (!lanTransferState.isSending && lanTransferState.isActive) {
+                        IncomingLanProgressBanner(
+                            state = lanTransferState,
+                            onCancel = viewModel::cancelIncomingLanTransfer,
                         )
                     }
                 }
@@ -291,7 +322,10 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
                     if (sharedText.isNotEmpty()) {
-                        if (SealDropLinks.parse(sharedText) != null || HandoffCrypto.parseHandoffCode(sharedText) != null) {
+                        if (SealDropLinks.parse(sharedText) != null ||
+                            HandoffCrypto.parseHandoffCode(sharedText) != null ||
+                            SealDropLinks.extractSyncCode(sharedText) != null
+                        ) {
                             viewModel.handleIncomingUrlOrCode(sharedText)
                         } else {
                             viewModel.prepareSecretText("shared-note.txt", sharedText)
@@ -441,6 +475,107 @@ private fun IncomingBeamOverlayBanner(
                         fontWeight = FontWeight.Bold,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingLanProgressBanner(
+    state: LanTransferState,
+    onCancel: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        SealCard(
+            tint = SealColors.Success,
+            borderColor = SealColors.Success.copy(alpha = 0.50f),
+            contentPadding = 14.dp,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassIconBadge(
+                    icon = Icons.Rounded.Wifi,
+                    tint = SealColors.Success,
+                    size = 40.dp,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(
+                            if (state.phase is LanTransferPhase.Connecting) {
+                                R.string.mesh_lan_connecting_status
+                            } else {
+                                R.string.mesh_lan_receiving_title
+                            },
+                        ),
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (state.filename.isNotBlank()) {
+                        Text(
+                            text = state.filename,
+                            color = SealColors.TextPrimary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (state.totalBytes > 0L) {
+                        Text(
+                            text = "${Formatters.formatBytes(state.bytesTransferred)} / ${Formatters.formatBytes(state.totalBytes)}",
+                            color = SealColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SealColors.ErrorRed.copy(alpha = 0.14f))
+                        .border(1.dp, SealColors.ErrorRed.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = SealColors.ErrorRed,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = SealColors.ErrorRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (state.phase is LanTransferPhase.Transferring) {
+                LinearProgressIndicator(
+                    progress = { state.progress.coerceIn(0f, 1f) },
+                    color = SealColors.Success,
+                    trackColor = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape),
+                )
+            } else {
+                LinearProgressIndicator(
+                    color = SealColors.Success,
+                    trackColor = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape),
+                )
             }
         }
     }

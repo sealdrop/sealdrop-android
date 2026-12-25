@@ -355,6 +355,11 @@ fun PersonalInboxOwnerCard(
     var showDnsTxt by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var confirmBurn by remember { mutableStateOf(false) }
+    val inboxFeedback by viewModel.personalInboxFeedback.collectAsState()
+
+    LaunchedEffect(showSettingsSheet) {
+        viewModel.clearPersonalInboxFeedback()
+    }
 
     val recoveryCopiedMsg = stringResource(R.string.inbox_recovery_copied)
     val dnsCopiedMsg = stringResource(R.string.inbox_dns_copied)
@@ -482,6 +487,14 @@ fun PersonalInboxOwnerCard(
 
         state.error?.let { SealStatusBanner(Icons.Rounded.Inbox, it, SealColors.ErrorRed) }
 
+        if (state.failedCount > 0) {
+            SealStatusBanner(
+                Icons.Rounded.Warning,
+                stringResource(R.string.inbox_unreadable_files_skipped, state.failedCount),
+                SealColors.WarningAmber,
+            )
+        }
+
         if (state.isLoading && state.files.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = SealColors.Cyan)
@@ -571,6 +584,14 @@ fun PersonalInboxOwnerCard(
                         }
                     }
 
+                    inboxFeedback?.let { msg ->
+                        SealStatusBanner(
+                            icon = Icons.Rounded.Inbox,
+                            text = msg,
+                            tint = SealColors.Cyan,
+                        )
+                    }
+
                     SealCard(contentPadding = 14.dp) {
                         Row(
                             modifier = Modifier
@@ -645,7 +666,7 @@ fun PersonalInboxOwnerCard(
                                     Text(dnsTxtValue, color = Color.White, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                                     TextButton(onClick = {
                                         SecureClipboard.copy(context, "SealDrop DNS TXT", dnsTxtValue, sensitive = false)
-                                        viewModel.showMessage(dnsCopiedMsg)
+                                        viewModel.showPersonalInboxFeedback(dnsCopiedMsg)
                                     }) {
                                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = SealColors.Cyan, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.size(4.dp))
@@ -668,7 +689,7 @@ fun PersonalInboxOwnerCard(
                                 .border(1.dp, SealColors.WarningAmber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                                 .clickable {
                                     SecureClipboard.copy(context, "SealDrop Recovery Link", state.ownerUrl, sensitive = true)
-                                    viewModel.showMessage(recoveryCopiedMsg)
+                                    viewModel.showPersonalInboxFeedback(recoveryCopiedMsg)
                                 }
                                 .padding(vertical = 11.dp),
                             horizontalArrangement = Arrangement.Center,
@@ -731,6 +752,7 @@ fun DeviceLinkModalSheet(
     val pairHost by viewModel.twoWayPairHost.collectAsState()
     val syncShare by viewModel.inboxSyncShare.collectAsState()
     val syncBusy by viewModel.inboxSyncBusy.collectAsState()
+    val syncError by viewModel.inboxSyncError.collectAsState()
 
     var tab by remember { mutableStateOf("pair") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -738,7 +760,7 @@ fun DeviceLinkModalSheet(
     LaunchedEffect(tab, sourceInbox?.inboxId) {
         if (tab == "pair" && pairHost == null) {
             viewModel.startTwoWayPairing(sourceInbox)
-        } else if (tab == "sync" && syncShare == null && !syncBusy) {
+        } else if (tab == "sync" && syncShare == null && syncError == null && !syncBusy) {
             viewModel.startInboxOwnerSyncCode(sourceInbox)
         }
     }
@@ -912,6 +934,14 @@ fun DeviceLinkModalSheet(
             } else {
                 val sync = syncShare
                 when {
+                    syncError != null -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SealStatusBanner(Icons.Rounded.Warning, syncError!!, SealColors.ErrorRed)
+                        GlowPrimaryButton(
+                            text = stringResource(R.string.mesh_sync_retry),
+                            icon = Icons.Rounded.Refresh,
+                            onClick = { viewModel.startInboxOwnerSyncCode(sourceInbox) },
+                        )
+                    }
                     syncBusy || sync == null -> Box(
                         modifier = Modifier.fillMaxWidth().padding(28.dp),
                         contentAlignment = Alignment.Center,

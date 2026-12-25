@@ -99,6 +99,16 @@
                     android:pathPrefix="/pair/"
                     android:scheme="https" />
             </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="sealdrop" android:host="link" />
+                <data android:scheme="sealdrop" android:host="to" />
+                <data android:scheme="sealdrop" android:host="p" />
+                <data android:scheme="sealdrop" android:host="pair" />
+            </intent-filter>
         </activity>
 
         <service

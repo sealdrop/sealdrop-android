@@ -58,6 +58,7 @@ interface P2PWebRTCTransport {
     suspend fun setRemoteDescription(description: P2PSessionDescription)
     suspend fun addIceCandidate(candidate: P2PIceCandidatePayload)
     suspend fun sendFrames(frames: List<ByteArray>): Int
+    suspend fun getBufferedAmount(): Int = 0
     suspend fun closePeerConnection()
     fun teardown()
 }
@@ -252,6 +253,14 @@ class AndroidWebViewWebRTCBridge(
         return runCatching { JSONObject(raw).optInt("bufferedAmount", 0) }.getOrDefault(0)
     }
 
+    override suspend fun getBufferedAmount(): Int {
+        if (webView == null || !isPrepared) return 0
+        return runCatching {
+            val raw = invokeJs("window.sdGetBufferedAmount", emptyList(), timeoutMs = CLOSE_TIMEOUT_MS)
+            JSONObject(raw).optInt("bufferedAmount", 0)
+        }.getOrDefault(0)
+    }
+
     override suspend fun closePeerConnection() {
         if (webView == null || !isPrepared) return
         runCatching {
@@ -419,6 +428,7 @@ class AndroidWebViewWebRTCBridge(
                     postEvent({ kind: 'dcMsg', data: bytesToB64(new Uint8Array(ev.data)) });
                   }
                 };
+                if (ch.readyState === 'open') postEvent({ kind: 'dcOpen' });
               };
 
               const closeInternal = () => {
@@ -539,6 +549,14 @@ class AndroidWebViewWebRTCBridge(
                     dc.send(b64ToBytes(frames[i]));
                   }
                   resolveCall(id, { bufferedAmount: dc.bufferedAmount || 0 });
+                } catch (err) {
+                  rejectCall(id, err);
+                }
+              };
+
+              window.sdGetBufferedAmount = (id) => {
+                try {
+                  resolveCall(id, { bufferedAmount: dc ? (dc.bufferedAmount || 0) : 0 });
                 } catch (err) {
                   rejectCall(id, err);
                 }

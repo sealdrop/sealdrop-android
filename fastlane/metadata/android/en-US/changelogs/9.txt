@@ -1,0 +1,3 @@
+- Fix Direct P2P low-water deadlock, post-ack download race, and Turnstile cancellation freeze.
+- Fix BeamProgressCard/DeviceLink modal states, cross-origin knock routing, and stale knock expiration.
+- Add sealdrop:// deep-link intent filter, incoming Wi-Fi LAN progress banner, LAN reconnect/re-advertise fixes, BackHandler, and inbox notification prompts.

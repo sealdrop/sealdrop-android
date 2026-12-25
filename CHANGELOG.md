@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6 (2026-12-25)
+
+- Fixed Direct P2P `awaitLowWater()` lost-wakeup deadlock, committed downloads before sending `ack` to prevent premature post-`ack` cancellation, handled interactive Turnstile cancellation cleanly, and handled already-open WebRTC DataChannels.
+- Fixed duplicate `DeviceLinkModalSheet`, Sync Same Inbox error/Retry UI, `BeamProgressCard` cancellation & knock-failure states, cross-origin knock room routing, stale knock auto-dismissal, and split `openLoadJob` / `receiveLoadJob` to prevent stuck spinners.
+- Added `sealdrop://` custom-scheme intent filter (`link`, `to`, `p`, `pair`), `ACTION_SEND` sync-code recognition, incoming Wi-Fi LAN progress/cancel banner, LAN discovery reconnect/re-advertise/re-match fixes, and blocked vault-mutating actions if keystore load fails.
+- Added system `BackHandler` on Receive drill-ins, `POST_NOTIFICATIONS` prompt on inbox creation/import, in-sheet Inbox Settings feedback, `inboxPollPrefs` sync on delete, Camera permission re-check on `ON_RESUME`, and stale `inbox_`/`beam_send_`/`lan_recv_` cache cleanup.
+
 ## 0.2.5 (2026-12-25)
 
 - Added Direct P2P (WebRTC) sending & receiving via a zero-bloat hidden system `WebView` bridge with `/p/` App Links and golden-vector-verified `:core` crypto.
