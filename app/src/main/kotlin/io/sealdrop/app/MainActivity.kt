@@ -7,6 +7,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +39,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -46,9 +51,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,9 +63,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.sealdrop.app.auth.TurnstileOverlayHost
 import io.sealdrop.app.theme.AuroraBackground
+import io.sealdrop.app.theme.Formatters
+import io.sealdrop.app.theme.GlassIconBadge
+import io.sealdrop.app.theme.SealCard
+import io.sealdrop.app.theme.SealChip
 import io.sealdrop.app.theme.SealColors
 import io.sealdrop.app.theme.SealDropTheme
 import io.sealdrop.app.ui.OpenScreen
@@ -95,6 +107,10 @@ class MainActivity : ComponentActivity() {
             val turnstileRequest by viewModel.turnstileRequest.collectAsState()
             val showResultSheet by viewModel.showSendResultSheet.collectAsState()
             val sendOutcome by viewModel.sendOutcome.collectAsState()
+            val p2pState by viewModel.p2pState.collectAsState()
+            val p2pWebView by viewModel.p2pWebView.collectAsState()
+            val lanTransferState by viewModel.lanTransferState.collectAsState()
+            val incomingBeam by viewModel.incomingBeam.collectAsState()
             val message by viewModel.message.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
@@ -103,6 +119,14 @@ class MainActivity : ComponentActivity() {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            LaunchedEffect(p2pState.isActive, lanTransferState.isActive) {
+                if (p2pState.isActive || lanTransferState.isActive) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
 
@@ -173,6 +197,21 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    // Keep the hidden WebRTC WebView attached at 1.dp so Chromium never throttles DataChannels.
+                    p2pWebView?.let { wv ->
+                        key(wv) {
+                            AndroidView(
+                                factory = {
+                                    (wv.parent as? ViewGroup)?.removeView(wv)
+                                    wv
+                                },
+                                modifier = Modifier
+                                    .size(1.dp)
+                                    .alpha(0.01f),
+                            )
+                        }
+                    }
+
                     val outcome = sendOutcome
                     if (showResultSheet && outcome != null) {
                         SendResultModalSheet(
@@ -180,9 +219,30 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                         )
                     }
+
+                    incomingBeam?.let { banner ->
+                        IncomingBeamOverlayBanner(
+                            banner = banner,
+                            onAccept = {
+                                maybeRequestNotificationPermission()
+                                viewModel.acceptIncomingBeam()
+                            },
+                            onDecline = viewModel::declineIncomingBeam,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForeground()
+    }
+
+    override fun onStop() {
+        viewModel.onAppBackground()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -216,6 +276,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val openInboxId = intent.getStringExtra(EXTRA_OPEN_INBOX_ID)?.takeIf { it.isNotBlank() }
+        if (openInboxId != null) {
+            intent.removeExtra(EXTRA_OPEN_INBOX_ID)
+            viewModel.openSavedPersonalInboxById(openInboxId)
+            return
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val streamUri = getStreamExtra(intent)?.takeIf(::isSafeExternalUri)
@@ -262,6 +328,122 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
+
+    companion object {
+        const val EXTRA_OPEN_INBOX_ID = "io.sealdrop.app.OPEN_INBOX_ID"
+    }
+}
+
+@Composable
+private fun IncomingBeamOverlayBanner(
+    banner: IncomingBeamBanner,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    val accent = if (banner.isLan) SealColors.Success else SealColors.Cyan
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        SealCard(
+            tint = accent,
+            borderColor = accent.copy(alpha = 0.55f),
+            contentPadding = 14.dp,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassIconBadge(
+                    icon = if (banner.isLan) Icons.Rounded.Wifi else Icons.Rounded.SwapHoriz,
+                    tint = accent,
+                    size = 40.dp,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (banner.isLan) R.string.mesh_incoming_lan_title else R.string.mesh_incoming_p2p_title,
+                            ),
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        SealChip(
+                            text = stringResource(if (banner.isLan) R.string.mesh_nearby_badge else R.string.p2p_badge_label),
+                            tint = accent,
+                        )
+                    }
+                    Text(
+                        text = "${banner.filename} · ${Formatters.formatBytes(banner.sizeBytes)}",
+                        color = SealColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    banner.senderName?.takeIf { it.isNotBlank() }?.let { sender ->
+                        Text(
+                            text = stringResource(R.string.inbox_from_sender, sender),
+                            color = SealColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    banner.note?.takeIf { it.isNotBlank() }?.let { note ->
+                        Text(
+                            text = note,
+                            color = accent,
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SealColors.ErrorRed.copy(alpha = 0.14f))
+                        .border(1.dp, SealColors.ErrorRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onDecline)
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.p2p_decline_btn),
+                        color = SealColors.ErrorRed,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.22f))
+                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onAccept)
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.p2p_accept_btn),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

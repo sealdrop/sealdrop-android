@@ -209,6 +209,25 @@ class TransferManager(
         currentJob?.cancel()
     }
 
+    internal suspend fun resolveP2PUploadAuth(
+        client: SealDropClient,
+        origin: String,
+        plusToken: String?,
+        onBrowserWaiting: () -> Unit = {},
+    ): Pair<String?, BrowserAuthGrant?> {
+        val config = withContext(Dispatchers.IO) { client.getCliConfig(plusToken) }
+        val resolved = resolveUploadAuthorization(
+            client = client,
+            origin = origin,
+            sizeBytes = 1L,
+            expiryPreset = "p2p",
+            plusToken = plusToken,
+            config = config,
+            onBrowserWaiting = onBrowserWaiting,
+        )
+        return resolved.turnstileToken to resolved.grant
+    }
+
     private suspend fun resolveUploadAuthorization(
         client: SealDropClient,
         origin: String,
@@ -361,7 +380,8 @@ class TransferManager(
                     (name.startsWith("rdrop_") && name.endsWith(".enc")) ||
                     (name.startsWith("sealdrop_bundle_") && name.endsWith(".zip")) ||
                     (name.startsWith("dl_") && name.endsWith(".part")) ||
-                    (name.startsWith("owner_") && name.endsWith(".part"))
+                    (name.startsWith("owner_") && name.endsWith(".part")) ||
+                    name.startsWith("p2p_")
                 if (stale) file.delete()
             }
         }.getOrNull()
@@ -403,12 +423,12 @@ class TransferManager(
         Uri.fromFile(file)
     }
 
-    private fun openUriStream(uri: Uri): InputStream? {
+    internal fun openUriStream(uri: Uri): InputStream? {
         isInternalSecretTempFile(uri)?.let { return FileInputStream(it) }
         return appContext.contentResolver.openInputStream(uri)
     }
 
-    private fun ensureSufficientCacheSpace(requiredBytes: Long) {
+    internal fun ensureSufficientCacheSpace(requiredBytes: Long) {
         val usable = appContext.cacheDir.usableSpace
         if (usable > 0L && requiredBytes > 0L && usable < requiredBytes + STORAGE_HEADROOM_BYTES) {
             throw IllegalStateException("Not enough free storage space for this file.")
@@ -434,10 +454,11 @@ class TransferManager(
         }
     }
 
-    private suspend fun prepareInput(
+    internal suspend fun prepareInput(
         uris: List<Uri>,
         title: String,
         startedAtMs: Long,
+        onProgress: ((String) -> Unit)? = null,
     ): PreparedSendFile = withContext(Dispatchers.IO) {
         require(uris.isNotEmpty()) { "Select at least one file." }
         if (uris.size == 1) {
@@ -470,13 +491,17 @@ class TransferManager(
         val estimatedTotal = uris.sumOf { inspectFileName(it).second.coerceAtLeast(0L) }
         ensureSufficientCacheSpace(estimatedTotal)
 
-        updateProgress(
-            title = title,
-            stage = "Bundling ${uris.size} files into ZIP…",
-            fraction = null,
-            stageIndex = 0,
-            startedAtMs = startedAtMs,
-        )
+        if (onProgress != null) {
+            onProgress("Bundling ${uris.size} files into ZIP…")
+        } else {
+            updateProgress(
+                title = title,
+                stage = "Bundling ${uris.size} files into ZIP…",
+                fraction = null,
+                stageIndex = 0,
+                startedAtMs = startedAtMs,
+            )
+        }
         val zipFile = File(appContext.cacheDir, "sealdrop_bundle_${System.currentTimeMillis()}.zip")
         try {
             val usedNames = mutableSetOf<String>()
@@ -1161,7 +1186,7 @@ class TransferManager(
         }
     }
 
-    private suspend fun commitToDownloads(
+    internal suspend fun commitToDownloads(
         verifiedFile: File,
         filename: String,
         mimeType: String,
@@ -1626,12 +1651,12 @@ class TransferManager(
         client.burnInbox(inboxId, ownerToken)
     }
 
-    private fun sanitizeMimeType(raw: String): String {
+    internal fun sanitizeMimeType(raw: String): String {
         val base = raw.substringBefore(';').trim().lowercase()
         return if (MIME_PATTERN.matches(base)) base else "application/octet-stream"
     }
 
-    private fun sanitizeFilename(name: String): String {
+    internal fun sanitizeFilename(name: String): String {
         val stripped = name.substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[\\u0000-\\u001F<>:\"|?*]"), "_")
             .trim()

@@ -32,13 +32,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Settings
@@ -327,7 +327,7 @@ fun FileTypeBadge(
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif" -> Icons.Rounded.Image to Color(0xFF22C55E)
         "txt", "md", "csv", "json", "kt", "swift", "ts", "js", "py" -> Icons.Rounded.Description to SealColors.Accent
         "xls", "xlsx", "ppt", "pptx", "doc", "docx" -> Icons.Rounded.TableChart to SealColors.Cyan
-        else -> Icons.Rounded.InsertDriveFile to SealColors.Accent
+        else -> Icons.AutoMirrored.Rounded.InsertDriveFile to SealColors.Accent
     }
     GlassIconBadge(icon = icon, tint = tint, modifier = modifier, size = size)
 }

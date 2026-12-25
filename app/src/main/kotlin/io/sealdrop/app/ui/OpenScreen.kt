@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
+import io.sealdrop.app.p2p.P2PRole
 import io.sealdrop.app.qr.QrScannerDialog
 import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
@@ -89,6 +90,7 @@ fun OpenScreen(
     val preview by viewModel.openPreview.collectAsState()
     val lastDownload by viewModel.lastDownload.collectAsState()
     val deleteState by viewModel.deleteState.collectAsState()
+    val p2pState by viewModel.p2pState.collectAsState()
 
     var secret by remember(pendingSecret) { mutableStateOf("") }
     var showSecret by remember(pendingSecret) { mutableStateOf(false) }
@@ -96,6 +98,7 @@ fun OpenScreen(
     var confirmRevoke by remember { mutableStateOf(false) }
 
     val parsedLink = remember(input) { SealDropLinks.parse(input) }
+    val parsedSyncCode = remember(input) { SealDropLinks.extractSyncCode(input) }
     val parsedHandoff = remember(input) { HandoffCrypto.parseHandoffCode(input) }
     val strippedLen = remember(input) {
         input.replace(Regex("[\\s-]"), "").length
@@ -108,7 +111,10 @@ fun OpenScreen(
         parsedLink is SealDropLink.InboxUpload -> "Send to Personal Inbox"
         parsedLink is SealDropLink.InboxDomain -> "Send to Personal Inbox"
         parsedLink is SealDropLink.InboxOwner -> "Open Personal Inbox"
+        parsedLink is SealDropLink.DirectP2P -> stringResource(R.string.p2p_open_btn)
+        parsedLink is SealDropLink.PairDevice -> stringResource(R.string.mesh_open_pair_btn)
         parsedLink is SealDropLink.Delete -> "Inspect revoke link"
+        parsedSyncCode != null -> stringResource(R.string.mesh_open_sync_btn)
         else -> "Open link"
     }
 
@@ -135,6 +141,20 @@ fun OpenScreen(
             )
         }
 
+        if (p2pState.role == P2PRole.RECEIVING) {
+            P2PReceiverCard(
+                state = p2pState,
+                context = context,
+                onAccept = {
+                    onRequestNotifications()
+                    viewModel.acceptP2PReceive()
+                },
+                onDecline = viewModel::cancelP2P,
+                onClose = { viewModel.resetP2P() },
+                onMessage = viewModel::showMessage,
+            )
+        }
+
         // Focused glowing link / handoff input card matching iOS HandoffView
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SealGlassTextField(
@@ -151,7 +171,7 @@ fun OpenScreen(
                 ),
                 keyboardActions = KeyboardActions(
                     onGo = {
-                        if (parsedLink != null || parsedHandoff != null) {
+                        if (parsedLink != null || parsedHandoff != null || parsedSyncCode != null) {
                             viewModel.handleIncomingUrlOrCode(input)
                         }
                     },
@@ -202,7 +222,10 @@ fun OpenScreen(
                     parsedLink is SealDropLink.InboxUpload -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox link — ready to send", SealColors.Success)
                     parsedLink is SealDropLink.InboxDomain -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox domain (@${parsedLink.domain}) — ready to send", SealColors.Success)
                     parsedLink is SealDropLink.InboxOwner -> Triple(Icons.Rounded.CheckCircle, "Personal Inbox owner link — ready to open", SealColors.Success)
+                    parsedLink is SealDropLink.DirectP2P -> Triple(Icons.Rounded.CheckCircle, stringResource(R.string.p2p_open_status_ready), SealColors.Success)
+                    parsedLink is SealDropLink.PairDevice -> Triple(Icons.Rounded.CheckCircle, stringResource(R.string.mesh_open_pair_ready), SealColors.Success)
                     parsedLink is SealDropLink.Delete -> Triple(Icons.Rounded.CheckCircle, "Revoke link — ready to inspect", SealColors.Success)
+                    parsedSyncCode != null -> Triple(Icons.Rounded.CheckCircle, stringResource(R.string.mesh_open_sync_ready), SealColors.Success)
                     parsedHandoff != null -> Triple(Icons.Rounded.CheckCircle, "Valid handoff code — ready to open", SealColors.Success)
                     looksLikeUrl -> Triple(Icons.Rounded.Link, "Paste a SealDrop /s/ or /r/ link (with #key= for downloads)", SealColors.WarningAmber)
                     strippedLen >= 15 -> Triple(Icons.Rounded.Link, "Invalid handoff code format", SealColors.WarningAmber)
@@ -246,7 +269,7 @@ fun OpenScreen(
         GlowPrimaryButton(
             text = buttonTitle,
             icon = Icons.Rounded.LockOpen,
-            enabled = parsedLink != null || parsedHandoff != null,
+            enabled = parsedLink != null || parsedHandoff != null || parsedSyncCode != null,
             loading = busy && pendingSecret == null && preview == null,
             onClick = { viewModel.handleIncomingUrlOrCode(input) },
         )

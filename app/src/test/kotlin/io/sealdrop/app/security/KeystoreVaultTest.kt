@@ -42,6 +42,7 @@ class KeystoreVaultTest {
             assertEquals("https://sealdrop.io", vault.state.value.serverUrl)
             assertTrue(vault.state.value.flagSecure)
             assertTrue(vault.state.value.rememberRecentSends)
+            assertFalse(vault.state.value.lanDiscoveryEnabled)
             assertTrue(vault.state.value.drops.isEmpty())
             assertTrue(vault.state.value.recentSends.isEmpty())
 
@@ -73,6 +74,7 @@ class KeystoreVaultTest {
             vault.updatePlusToken("  sdp_v1.test  ", "https://drop.example.com")
             vault.updateServerUrl("https://drop.example.com/")
             vault.updateFlagSecure(false)
+            vault.setLanDiscoveryEnabled(true)
 
             val reloaded = KeystoreVault(file, cipher)
             assertFalse(reloaded.loadFailed.value)
@@ -84,6 +86,7 @@ class KeystoreVaultTest {
             assertEquals("https://drop.example.com", reloaded.state.value.plusTokenOrigin)
             assertEquals("https://drop.example.com", reloaded.state.value.serverUrl)
             assertFalse(reloaded.state.value.flagSecure)
+            assertTrue(reloaded.state.value.lanDiscoveryEnabled)
 
             reloaded.updateServerUrl("https://other.example.com")
             assertNull(reloaded.state.value.plusToken)
@@ -139,6 +142,7 @@ class KeystoreVaultTest {
             assertEquals("https://sealdrop.io", reloaded.state.value.serverUrl)
             assertTrue(reloaded.state.value.flagSecure)
             assertTrue(reloaded.state.value.rememberRecentSends)
+            assertFalse(reloaded.state.value.lanDiscoveryEnabled)
         } finally {
             dir.deleteRecursively()
         }

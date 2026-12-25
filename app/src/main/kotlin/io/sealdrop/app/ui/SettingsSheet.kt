@@ -19,9 +19,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.sealdrop.app.BuildConfig
@@ -192,6 +195,49 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                 }
             }
 
+            if (vaultState.pairedTargets.isNotEmpty()) {
+                val removedMsg = stringResource(R.string.settings_paired_removed)
+                SealCard(tint = SealColors.Cyan, contentPadding = 15.dp) {
+                    SealSectionLabel(stringResource(R.string.settings_paired_devices_title), Icons.Rounded.Devices, tint = SealColors.Cyan)
+                    Text(
+                        stringResource(R.string.settings_paired_devices_subtitle),
+                        color = SealColors.TextTertiary,
+                        fontSize = 12.sp,
+                    )
+                    vaultState.pairedTargets.forEachIndexed { idx, target ->
+                        if (idx > 0) SubtleDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    target.displayName,
+                                    color = SealColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${target.fingerprint.take(8)}…${target.fingerprint.takeLast(6)}",
+                                    color = SealColors.TextTertiary,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            TextButton(onClick = {
+                                viewModel.removePairedTarget(target.inboxId)
+                                viewModel.showMessage(removedMsg)
+                            }) {
+                                Text(stringResource(R.string.settings_paired_remove), color = SealColors.ErrorRed, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Security & Privacy
             SealCard(contentPadding = 15.dp) {
                 SealSectionLabel("Security & privacy", Icons.Rounded.Security, tint = SealColors.Accent)
@@ -228,6 +274,25 @@ fun SettingsModalSheet(viewModel: SealDropViewModel) {
                         checked = vaultState.rememberRecentSends,
                         onCheckedChange = viewModel::setRememberRecentSends,
                         colors = SwitchDefaults.colors(checkedTrackColor = SealColors.Indigo, checkedThumbColor = Color.White),
+                    )
+                }
+
+                SubtleDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    GlassIconBadge(Icons.Rounded.Wifi, tint = SealColors.Cyan, size = 38.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.lan_discovery_title), color = SealColors.TextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.lan_discovery_subtitle), color = SealColors.TextTertiary, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = vaultState.lanDiscoveryEnabled,
+                        onCheckedChange = viewModel::setLanDiscoveryEnabled,
+                        colors = SwitchDefaults.colors(checkedTrackColor = SealColors.Cyan, checkedThumbColor = Color.White),
                     )
                 }
 

@@ -1,6 +1,8 @@
 package io.sealdrop.core.crypto
 
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 sealed class SealDropLink {
@@ -48,6 +50,48 @@ sealed class SealDropLink {
         val secretKeyFragment: String,
         val ownerToken: String,
     ) : SealDropLink()
+
+    data class DirectP2P(
+        val origin: String,
+        val roomId: String,
+        val masterKey: ByteArray,
+    ) : SealDropLink() {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is DirectP2P) return false
+            return origin == other.origin &&
+                roomId == other.roomId &&
+                masterKey.contentEquals(other.masterKey)
+        }
+
+        override fun hashCode(): Int {
+            var result = origin.hashCode()
+            result = 31 * result + roomId.hashCode()
+            result = 31 * result + masterKey.contentHashCode()
+            return result
+        }
+    }
+
+    data class PairDevice(
+        val origin: String,
+        val pairId: String,
+        val pairKey: ByteArray,
+    ) : SealDropLink() {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is PairDevice) return false
+            return origin == other.origin &&
+                pairId == other.pairId &&
+                pairKey.contentEquals(other.pairKey)
+        }
+
+        override fun hashCode(): Int {
+            var result = origin.hashCode()
+            result = 31 * result + pairId.hashCode()
+            result = 31 * result + pairKey.contentHashCode()
+            return result
+        }
+    }
 }
 
 object SealDropLinks {
@@ -122,6 +166,41 @@ object SealDropLinks {
         origin: String = "https://sealdrop.io",
     ): String = "${origin.trimEnd('/')}/to/$inboxId/owner#sk=$secretKeyFragment&ot=$ownerToken"
 
+    fun buildPairLink(
+        pairId: String,
+        pairKey: ByteArray,
+        origin: String = "https://sealdrop.io",
+    ): String {
+        val cleanId = pairId.trim().lowercase()
+        require(INBOX_HEX_ID.matches(cleanId)) { "invalid pairId" }
+        require(pairKey.size == PairCrypto.PAIR_KEY_BYTES) { "invalid pairKey length" }
+        return "${origin.trimEnd('/')}/pair/$cleanId#k=${Base64Url.encode(pairKey)}"
+    }
+
+    fun buildSyncLink(handoffCode: String): String =
+        "sealdrop://link/sync?code=${URLEncoder.encode(handoffCode.trim(), "UTF-8")}"
+
+    fun extractSyncCode(input: String): String? {
+        val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() != "sealdrop") return null
+        if (uri.host?.lowercase() != "link") return null
+        val path = (uri.rawPath ?: "").trim('/')
+        if (path != "sync") return null
+        val query = uri.rawQuery ?: return null
+        for (part in query.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val key = part.substring(0, eq)
+            if (key == "code") {
+                val rawValue = part.substring(eq + 1)
+                return runCatching { URLDecoder.decode(rawValue, "UTF-8") }
+                    .getOrNull()
+                    ?.takeIf { HandoffCrypto.parseHandoffCode(it) != null }
+            }
+        }
+        return null
+    }
+
     fun parse(input: String): SealDropLink? {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return null
@@ -133,13 +212,27 @@ object SealDropLinks {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme == "sealdrop") {
             val host = uri.host?.lowercase() ?: return null
+            val segs = (uri.rawPath ?: "").trim('/').split('/').filter { it.isNotEmpty() }
             if (host == "to") {
-                val segs = (uri.rawPath ?: "").trim('/').split('/').filter { it.isNotEmpty() }
                 val first = segs.firstOrNull() ?: return null
                 if (segs.size == 1 && (first.startsWith("@") || first.contains("."))) {
                     val domain = normalizeInboxDomain(first) ?: return null
                     return SealDropLink.InboxDomain("https://sealdrop.io", domain)
                 }
+            }
+            if (host == "p" && segs.size == 1) {
+                val roomId = segs[0]
+                if (!P2PCrypto.isValidRoomId(roomId)) return null
+                val hash = uri.rawFragment?.let { "#$it" } ?: return null
+                val masterKey = P2PCrypto.parseFragment(hash) ?: return null
+                return SealDropLink.DirectP2P("https://sealdrop.io", roomId.lowercase(), masterKey)
+            }
+            if (host == "pair" && segs.size == 1) {
+                val pairId = segs[0]
+                if (!INBOX_HEX_ID.matches(pairId)) return null
+                val hash = uri.rawFragment?.let { "#$it" } ?: return null
+                val pairKey = PairCrypto.parsePairKeyFragment(hash) ?: return null
+                return SealDropLink.PairDevice("https://sealdrop.io", pairId.lowercase(), pairKey)
             }
             return null
         }
@@ -151,6 +244,22 @@ object SealDropLinks {
         val origin = "$scheme://$host$portPart"
         val segments = (uri.rawPath ?: "").trim('/').split('/').filter { it.isNotEmpty() }
         val hash = uri.rawFragment?.let { "#$it" } ?: ""
+
+        // /pair/<pairId>#k=<43-char>
+        if (segments.size == 2 && segments[0] == "pair") {
+            val pairId = segments[1]
+            if (!INBOX_HEX_ID.matches(pairId)) return null
+            val pairKey = PairCrypto.parsePairKeyFragment(hash) ?: return null
+            return SealDropLink.PairDevice(origin, pairId.lowercase(), pairKey)
+        }
+
+        // /p/<roomId>#key=<43-char>
+        if (segments.size == 2 && segments[0] == "p") {
+            val roomId = segments[1]
+            if (!P2PCrypto.isValidRoomId(roomId)) return null
+            val masterKey = P2PCrypto.parseFragment(hash) ?: return null
+            return SealDropLink.DirectP2P(origin, roomId.lowercase(), masterKey)
+        }
 
         // /s/<fileId>/delete#token=...
         if (segments.size == 3 && segments[0] == "s" && segments[2] == "delete") {

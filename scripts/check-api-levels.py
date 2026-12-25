@@ -7,7 +7,7 @@ import re
 import struct
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 MIN_SDK = 26
 DEPENDENCY_INFO_BLOCK_ID = 0x504B4453
@@ -60,22 +60,46 @@ def parse_api(val: str | None) -> float:
 
 
 def load_api_levels(api_xml: str):
-    tree = ET.parse(api_xml)
-    root = tree.getroot()
+    with open(api_xml, "rb") as f:
+        raw = f.read()
+    if re.search(rb"<!(?:DOCTYPE|ENTITY)\b", raw, re.IGNORECASE):
+        raise ValueError(f"Refusing XML with DTD/ENTITY declaration: {api_xml}")
+
     class_since: dict[str, float] = {}
     method_since: dict[tuple[str, str], float] = {}
     extends_map: dict[str, list[str]] = {}
+    cur_cls: str | None = None
+    cur_cls_since = 1.0
 
-    for cls in root.findall("class"):
-        cname = "L" + cls.attrib["name"] + ";"
-        cs = parse_api(cls.attrib.get("since", "1"))
-        class_since[cname] = cs
-        supers = ["L" + ext.attrib["name"] + ";" for ext in cls.findall("extends")]
-        supers += ["L" + imp.attrib["name"] + ";" for imp in cls.findall("implements")]
-        extends_map[cname] = supers
-        for m in cls.findall("method"):
-            ms = parse_api(m.attrib.get("since")) if "since" in m.attrib else cs
-            method_since[(cname, m.attrib["name"])] = ms
+    def start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal cur_cls, cur_cls_since
+        if name == "class":
+            cur_cls = "L" + attrs["name"] + ";"
+            cur_cls_since = parse_api(attrs.get("since", "1"))
+            class_since[cur_cls] = cur_cls_since
+            extends_map[cur_cls] = []
+        elif cur_cls is not None:
+            if name in ("extends", "implements"):
+                extends_map[cur_cls].append("L" + attrs["name"] + ";")
+            elif name == "method":
+                ms = parse_api(attrs["since"]) if "since" in attrs else cur_cls_since
+                method_since[(cur_cls, attrs["name"])] = ms
+
+    def end_element(name: str) -> None:
+        nonlocal cur_cls
+        if name == "class":
+            cur_cls = None
+
+    def reject_dtd(*_args, **_kwargs) -> None:
+        raise ValueError(f"Refusing XML with DTD/ENTITY declaration: {api_xml}")
+
+    parser = expat.ParserCreate()
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.StartDoctypeDeclHandler = reject_dtd
+    parser.EntityDeclHandler = reject_dtd
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.Parse(raw, True)
 
     def lookup(cname: str, msig: str) -> float | None:
         visited: set[str] = set()

@@ -1,18 +1,24 @@
 package io.sealdrop.app
 
-import android.Manifest
-import android.app.Application
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.sealdrop.app.auth.TurnstileManager
 import io.sealdrop.app.auth.TurnstileRequest
+import io.sealdrop.app.inbox.InboxPollScheduler
+import io.sealdrop.app.inbox.InboxPollWorker
+import io.sealdrop.app.lan.IncomingLanOffer
+import io.sealdrop.app.lan.LanDirectTransfer
+import io.sealdrop.app.lan.LanDiscoveryManager
+import io.sealdrop.app.lan.LanPeerEndpoint
+import io.sealdrop.app.lan.LanTransferPhase
+import io.sealdrop.app.lan.LanTransferState
+import io.sealdrop.app.p2p.AndroidWebViewWebRTCBridge
+import io.sealdrop.app.p2p.P2PPhase
+import io.sealdrop.app.p2p.P2PSessionManager
+import io.sealdrop.app.p2p.P2PSessionState
 import io.sealdrop.app.security.ServerUrlValidator
 import io.sealdrop.app.security.VaultDropEntry
 import io.sealdrop.app.security.VaultInboxEntry
@@ -26,8 +32,11 @@ import io.sealdrop.app.transfer.ProtectionMode
 import io.sealdrop.app.transfer.SavedDownload
 import io.sealdrop.app.transfer.SendOutcome
 import io.sealdrop.app.transfer.TransferProgress
+import io.sealdrop.core.api.InboxKnockRequest
 import io.sealdrop.core.api.InboxOwnerStatus
 import io.sealdrop.core.api.InboxPublicInfoResponse
+import io.sealdrop.core.api.PairCompleteRequest
+import io.sealdrop.core.api.PairCreateRequest
 import io.sealdrop.core.api.PlusStatusResponse
 import io.sealdrop.core.api.ReceiveSessionResponse
 import io.sealdrop.core.api.SealDropApiException
@@ -35,20 +44,31 @@ import io.sealdrop.core.api.SealDropClient
 import io.sealdrop.core.api.SendStatusResponse
 import io.sealdrop.core.crypto.Base64Url
 import io.sealdrop.core.crypto.CryptoEngine
+import io.sealdrop.core.crypto.EncryptedP2PKnock
 import io.sealdrop.core.crypto.FileMetadata
 import io.sealdrop.core.crypto.HandoffCrypto
+import io.sealdrop.core.crypto.P2PKnockCrypto
+import io.sealdrop.core.crypto.P2PKnockPayload
 import io.sealdrop.core.crypto.PaddingLevel
+import io.sealdrop.core.crypto.PairCrypto
+import io.sealdrop.core.crypto.PairDeviceInfo
 import io.sealdrop.core.crypto.PassphraseCrypto
 import io.sealdrop.core.crypto.SealDropLink
 import io.sealdrop.core.crypto.SealDropLinks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 enum class SealTab { SEND, RECEIVE, OPEN }
 
@@ -157,14 +177,98 @@ data class ExternalInboxUploadState(
     val error: String? = null,
 )
 
-class SealDropViewModel(application: Application) : AndroidViewModel(application) {
+data class TwoWayPairHostState(
+    val pairId: String = "",
+    val hostToken: String = "",
+    val shareUrl: String = "",
+    val expiresAt: String = "",
+    val sourceInboxName: String = "",
+    val pairedDeviceName: String? = null,
+    val isLoading: Boolean = false,
+    val completed: Boolean = false,
+    val error: String? = null,
+)
+
+data class InboxSyncShareState(
+    val inboxName: String,
+    val code: String,
+    val deepLink: String,
+    val expiresAt: String,
+)
+
+data class ActiveBeamState(
+    val target: VaultPairedTarget,
+    val mode: String, // "lan" | "knock" | "fallback"
+    val countdownSeconds: Int = 15,
+    val filename: String = "",
+    val sizeBytes: Long = 0L,
+    val senderName: String = "",
+    val note: String = "",
+    val uploadPin: String = "",
+    val canFallback: Boolean = false,
+    val statusText: String? = null,
+    val error: String? = null,
+)
+
+data class IncomingKnockBanner(
+    val knockId: String,
+    val inboxId: String,
+    val inboxName: String,
+    val origin: String,
+    val ownerToken: String,
+    val payload: P2PKnockPayload,
+)
+
+data class IncomingBeamBanner(
+    val isLan: Boolean,
+    val title: String,
+    val filename: String,
+    val sizeBytes: Long,
+    val senderName: String? = null,
+    val note: String? = null,
+    val knock: IncomingKnockBanner? = null,
+    val lanOffer: IncomingLanOffer? = null,
+)
+
+class SealDropViewModel(application: android.app.Application) : AndroidViewModel(application) {
     private val app = application as SealDropApp
     private val vault = app.vault
     private val transfers = app.transferManager
 
+    private val p2pManager = P2PSessionManager(
+        scope = viewModelScope,
+        httpClient = app.httpClient,
+        cacheDir = app.cacheDir,
+        transportFactory = { AndroidWebViewWebRTCBridge(app) },
+        commitDownload = { tempFile, filename, mimeType ->
+            transfers.commitToDownloads(tempFile, filename, mimeType)
+        },
+        resolveRoomAuth = { client, origin, plusToken ->
+            transfers.resolveP2PUploadAuth(client, origin, plusToken)
+        },
+        sanitizeFilename = transfers::sanitizeFilename,
+        sanitizeMimeType = transfers::sanitizeMimeType,
+    )
+
+    private val lanDirectTransfer = LanDirectTransfer(
+        scope = viewModelScope,
+        cacheDir = app.cacheDir,
+        commitDownload = { tempFile, filename, mimeType ->
+            transfers.commitToDownloads(tempFile, filename, mimeType)
+        },
+        sanitizeFilename = transfers::sanitizeFilename,
+        sanitizeMimeType = transfers::sanitizeMimeType,
+    )
+
+    private val lanDiscovery = LanDiscoveryManager(app, viewModelScope)
+
     val vaultState: StateFlow<VaultState> = vault.state
     val vaultLoadFailed: StateFlow<Boolean> = vault.loadFailed
     val activeTransfer: StateFlow<TransferProgress?> = transfers.activeTransfer
+    val p2pState: StateFlow<P2PSessionState> = p2pManager.state
+    val p2pWebView: StateFlow<WebView?> = p2pManager.webViewFlow
+    val nearbyDevices: StateFlow<Map<String, LanPeerEndpoint>> = lanDiscovery.nearbyDevices
+    val lanTransferState: StateFlow<LanTransferState> = lanDirectTransfer.transferState
     val turnstileRequest: StateFlow<TurnstileRequest?> = app.turnstileManager.activeRequest
     val turnstileManager: TurnstileManager get() = app.turnstileManager
 
@@ -215,10 +319,99 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
     val externalInboxState: StateFlow<ExternalInboxUploadState?> = _externalInboxState.asStateFlow()
     private val _unreadInboxCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val unreadInboxCounts: StateFlow<Map<String, Int>> = _unreadInboxCounts.asStateFlow()
-    private val inboxPollPrefs = application.getSharedPreferences("sealdrop_inbox_poll", Context.MODE_PRIVATE)
+    private val inboxPollPrefs = application.getSharedPreferences(InboxPollWorker.PREFS_NAME, Context.MODE_PRIVATE)
+
+    // Device mesh state (100% Free tier — zero Plus gating)
+    private val _twoWayPairHost = MutableStateFlow<TwoWayPairHostState?>(null)
+    val twoWayPairHost: StateFlow<TwoWayPairHostState?> = _twoWayPairHost.asStateFlow()
+    private val _inboxSyncShare = MutableStateFlow<InboxSyncShareState?>(null)
+    val inboxSyncShare: StateFlow<InboxSyncShareState?> = _inboxSyncShare.asStateFlow()
+    private val _inboxSyncBusy = MutableStateFlow(false)
+    val inboxSyncBusy: StateFlow<Boolean> = _inboxSyncBusy.asStateFlow()
+    private val _activeBeam = MutableStateFlow<ActiveBeamState?>(null)
+    val activeBeam: StateFlow<ActiveBeamState?> = _activeBeam.asStateFlow()
+    private val _incomingKnock = MutableStateFlow<IncomingKnockBanner?>(null)
+    private val _incomingBeam = MutableStateFlow<IncomingBeamBanner?>(null)
+    val incomingBeam: StateFlow<IncomingBeamBanner?> = _incomingBeam.asStateFlow()
+
+    private val dismissedKnockIds = mutableSetOf<String>()
+    private var isForeground: Boolean = false
+    private var knockPollJob: Job? = null
+    private var pairPollJob: Job? = null
+    private var knockCountdownJob: Job? = null
+    @Volatile private var autoAcceptP2PRoomId: String? = null
+    private var lastDeliveredLanDownload: SavedDownload? = null
 
     init {
         pollPersonalInboxSummaries()
+        viewModelScope.launch {
+            combine(lanDirectTransfer.incomingOffer, _incomingKnock) { lanOffer, knock ->
+                when {
+                    lanOffer != null -> {
+                        val inboxName = vaultState.value.personalInboxes
+                            .firstOrNull { it.inboxId == lanOffer.inboxId }
+                            ?.displayName ?: app.getString(R.string.inbox_section_title)
+                        IncomingBeamBanner(
+                            isLan = true,
+                            title = inboxName,
+                            filename = lanOffer.manifest.filename,
+                            sizeBytes = lanOffer.manifest.sizeBytes,
+                            senderName = lanOffer.manifest.senderName,
+                            note = lanOffer.manifest.note,
+                            lanOffer = lanOffer,
+                        )
+                    }
+                    knock != null -> IncomingBeamBanner(
+                        isLan = false,
+                        title = knock.inboxName,
+                        filename = knock.payload.filename,
+                        sizeBytes = knock.payload.sizeBytes,
+                        senderName = knock.payload.senderName,
+                        note = knock.payload.note,
+                        knock = knock,
+                    )
+                    else -> null
+                }
+            }.collect { banner ->
+                _incomingBeam.value = banner
+            }
+        }
+        viewModelScope.launch {
+            lanDirectTransfer.transferState.collect { st ->
+                val phase = st.phase
+                if (!st.isSending && phase is LanTransferPhase.Completed && phase.verified && st.savedDownload != null) {
+                    if (lastDeliveredLanDownload != st.savedDownload) {
+                        lastDeliveredLanDownload = st.savedDownload
+                        _lastDownload.value = st.savedDownload
+                        _message.value = app.getString(R.string.mesh_lan_received_msg, st.savedDownload.filename)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            p2pManager.state.collect { st ->
+                val targetRoom = autoAcceptP2PRoomId
+                if (targetRoom != null && st.phase is P2PPhase.ReadyToAccept && st.roomId == targetRoom) {
+                    autoAcceptP2PRoomId = null
+                    p2pManager.acceptReceive()
+                }
+                val beam = _activeBeam.value
+                if (beam != null && beam.mode == "knock") {
+                    when (st.phase) {
+                        is P2PPhase.Connecting,
+                        is P2PPhase.WaitingForAccept,
+                        is P2PPhase.Transferring,
+                        is P2PPhase.Reconnecting,
+                        is P2PPhase.Completed -> {
+                            knockCountdownJob?.cancel()
+                            knockCountdownJob = null
+                            _activeBeam.value = null
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
     }
 
     // Open state
@@ -793,6 +986,12 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         _openInput.value = input
         resetOpenState()
 
+        val syncCode = if (allowHandoff) SealDropLinks.extractSyncCode(input) else null
+        if (syncCode != null) {
+            handleIncomingUrlOrCode(syncCode, allowHandoff = true)
+            return
+        }
+
         val handoff = if (allowHandoff) HandoffCrypto.parseHandoffCode(input) else null
         if (handoff != null) {
             _selectedTab.value = SealTab.OPEN
@@ -855,6 +1054,92 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
             is SealDropLink.InboxOwner -> {
                 importPersonalInboxOwnerLink(parsed)
             }
+            is SealDropLink.DirectP2P -> {
+                startP2PReceive(parsed.origin, parsed.roomId, parsed.masterKey)
+            }
+            is SealDropLink.PairDevice -> {
+                completeTwoWayPairing(parsed)
+            }
+        }
+    }
+
+    // --- Direct P2P ---
+
+    fun startP2PSend(note: String) {
+        if (_sendBusy.value || activeTransfer.value != null || p2pState.value.isActive) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
+        val uris = _sendFiles.value.map { it.uri }
+        if (uris.isEmpty()) {
+            _message.value = "Choose a file to send first."
+            return
+        }
+        val state = vaultState.value
+        val scopedPlus = plusTokenFor(state.serverUrl)
+        _sendBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                val prepared = transfers.prepareInput(uris, "Direct P2P", System.currentTimeMillis())
+                val stagedFile = prepared.tempZipFile ?: withContext(Dispatchers.IO) {
+                    val copy = File(app.cacheDir, "p2p_send_${UUID.randomUUID()}.tmp")
+                    try {
+                        val src = transfers.openUriStream(requireNotNull(prepared.singleUri))
+                            ?: throw IllegalStateException("Unable to read selected file.")
+                        src.use { input ->
+                            FileOutputStream(copy).use { out -> input.copyTo(out) }
+                        }
+                        copy
+                    } catch (err: Throwable) {
+                        copy.delete()
+                        throw err
+                    }
+                }
+                p2pManager.startSend(
+                    origin = state.serverUrl,
+                    stagedFile = stagedFile,
+                    displayName = prepared.displayName,
+                    mimeType = prepared.mimeType,
+                    note = note,
+                    plusToken = scopedPlus,
+                    ownsFile = true,
+                )
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    _message.value = err.message?.takeIf { it.isNotBlank() }
+                        ?: app.getString(R.string.p2p_error_staging)
+                }
+            }
+            _sendBusy.value = false
+        }
+    }
+
+    fun startP2PReceive(origin: String, roomId: String, masterKey: ByteArray) {
+        _selectedTab.value = SealTab.OPEN
+        p2pManager.startReceive(origin = origin, roomId = roomId, masterKey = masterKey)
+    }
+
+    fun acceptP2PReceive() {
+        p2pManager.acceptReceive()
+    }
+
+    fun cancelP2P() {
+        p2pManager.cancel()
+    }
+
+    fun resetP2P(clearSendFiles: Boolean = false) {
+        p2pManager.reset()
+        if (clearSendFiles) {
+            clearSendFiles()
+        }
+    }
+
+    fun openSavedPersonalInboxById(inboxId: String) {
+        val entry = vaultState.value.personalInboxes.firstOrNull { it.inboxId == inboxId }
+        if (entry != null) {
+            openSavedPersonalInbox(entry)
+        } else {
+            _selectedTab.value = SealTab.RECEIVE
         }
     }
 
@@ -1063,6 +1348,600 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         safeVaultWrite { vault.updateRememberRecentSends(enabled) }
     }
 
+    fun setLanDiscoveryEnabled(enabled: Boolean) {
+        if (safeVaultWrite { vault.setLanDiscoveryEnabled(enabled) }) {
+            syncLanRuntime()
+        }
+    }
+
+    fun onAppForeground() {
+        isForeground = true
+        syncLanRuntime()
+        startKnockPollingLoop()
+    }
+
+    fun onAppBackground() {
+        isForeground = false
+        knockPollJob?.cancel()
+        knockPollJob = null
+        lanDiscovery.stop()
+        if (!lanDirectTransfer.transferState.value.isActive) {
+            lanDirectTransfer.stopServer()
+        }
+    }
+
+    private fun syncLanRuntime() {
+        val state = vaultState.value
+        if (isForeground && state.lanDiscoveryEnabled) {
+            val port = lanDirectTransfer.startServer { vaultState.value.personalInboxes }
+            lanDiscovery.updateState(
+                enabled = true,
+                ownInbox = state.personalInboxes.firstOrNull(),
+                listenPort = port,
+                pairedTargets = state.pairedTargets,
+            )
+        } else {
+            lanDiscovery.stop()
+            if (!lanDirectTransfer.transferState.value.isActive) {
+                lanDirectTransfer.stopServer()
+            }
+        }
+    }
+
+    private fun startKnockPollingLoop() {
+        if (knockPollJob?.isActive == true) return
+        if (!isForeground || vaultState.value.personalInboxes.isEmpty()) return
+        knockPollJob = viewModelScope.launch {
+            while (isActive && isForeground) {
+                val inboxes = vaultState.value.personalInboxes
+                if (inboxes.isEmpty()) break
+                pollIncomingKnocksOnce(inboxes)
+                delay(KNOCK_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun pollIncomingKnocksOnce(inboxes: List<VaultInboxEntry>) {
+        if (_incomingKnock.value != null) return
+        for (entry in inboxes) {
+            val resp = runCatching {
+                withContext(Dispatchers.IO) {
+                    clientFor(entry.origin).getInboxOwnerKnocks(entry.inboxId, entry.ownerToken)
+                }
+            }.getOrNull() ?: continue
+            for (knock in resp.knocks) {
+                if (knock.knockId in dismissedKnockIds) continue
+                val decrypted = runCatching {
+                    P2PKnockCrypto.decrypt(
+                        knock = EncryptedP2PKnock(
+                            keyExchange = knock.keyExchange,
+                            kemCiphertext = knock.kemCiphertext,
+                            wrappedKey = knock.wrappedKey,
+                            wrappedKeyIv = knock.wrappedKeyIv,
+                            encryptedPayload = knock.encryptedPayload,
+                            payloadIv = knock.payloadIv,
+                        ),
+                        inboxId = entry.inboxId,
+                        ownerPrivateKeyFragment = entry.secretKeyFragment,
+                    )
+                }.getOrNull() ?: continue
+                _incomingKnock.value = IncomingKnockBanner(
+                    knockId = knock.knockId,
+                    inboxId = entry.inboxId,
+                    inboxName = entry.displayName,
+                    origin = entry.origin,
+                    ownerToken = entry.ownerToken,
+                    payload = decrypted,
+                )
+                return
+            }
+        }
+    }
+
+    fun acceptIncomingBeam() {
+        val banner = _incomingBeam.value ?: return
+        if (banner.isLan) {
+            lanDirectTransfer.acceptIncoming()
+            return
+        }
+        val knock = banner.knock ?: return
+        dismissedKnockIds.add(knock.knockId)
+        _incomingKnock.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { clientFor(knock.origin).deleteInboxKnock(knock.inboxId, knock.knockId, knock.ownerToken) }
+        }
+        val masterKey = runCatching { Base64Url.decode(knock.payload.masterKey) }.getOrNull()
+        if (masterKey == null || masterKey.size != 32) {
+            _message.value = app.getString(R.string.mesh_knock_invalid_msg)
+            return
+        }
+        autoAcceptP2PRoomId = knock.payload.roomId
+        startP2PReceive(knock.origin, knock.payload.roomId, masterKey)
+    }
+
+    fun declineIncomingBeam() {
+        val banner = _incomingBeam.value ?: return
+        if (banner.isLan) {
+            lanDirectTransfer.declineIncoming()
+            return
+        }
+        val knock = banner.knock ?: return
+        dismissedKnockIds.add(knock.knockId)
+        _incomingKnock.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { clientFor(knock.origin).deleteInboxKnock(knock.inboxId, knock.knockId, knock.ownerToken) }
+        }
+    }
+
+    // ─── Two-Way Pairing & Same-Inbox Sync (100% Free Tier) ──────────────────
+
+    fun startTwoWayPairing(sourceInbox: VaultInboxEntry? = null) {
+        val inbox = sourceInbox ?: vaultState.value.personalInboxes.firstOrNull()
+        if (inbox == null) {
+            _message.value = app.getString(R.string.mesh_pair_need_inbox)
+            return
+        }
+        pairPollJob?.cancel()
+        _twoWayPairHost.value = TwoWayPairHostState(
+            sourceInboxName = inbox.displayName,
+            isLoading = true,
+        )
+        pairPollJob = viewModelScope.launch {
+            val pairKey = PairCrypto.generatePairKey()
+            try {
+                val infoA = PairDeviceInfo(
+                    inboxId = inbox.inboxId,
+                    displayName = inbox.displayName,
+                    publicKey = inbox.publicKey,
+                    fingerprint = inbox.fingerprint,
+                    origin = inbox.origin,
+                    requiresPin = inbox.requiresPin,
+                )
+                val offer = PairCrypto.encryptOffer(infoA, pairKey)
+                val client = clientFor(inbox.origin)
+                val created = withContext(Dispatchers.IO) {
+                    client.createPairSession(
+                        PairCreateRequest(
+                            encryptedOffer = offer.ciphertext,
+                            offerIv = offer.iv,
+                        ),
+                    )
+                }
+                val shareUrl = SealDropLinks.buildPairLink(created.pairId, pairKey, inbox.origin)
+                _twoWayPairHost.value = TwoWayPairHostState(
+                    pairId = created.pairId,
+                    hostToken = created.hostToken,
+                    shareUrl = shareUrl,
+                    expiresAt = created.expiresAt,
+                    sourceInboxName = inbox.displayName,
+                )
+                while (isActive) {
+                    delay(PAIR_POLL_INTERVAL_MS)
+                    val status = runCatching {
+                        withContext(Dispatchers.IO) {
+                            client.getPairSessionStatus(created.pairId, created.hostToken)
+                        }
+                    }.getOrElse { err ->
+                        if (err is SealDropApiException && (err.statusCode == 404 || err.statusCode == 410)) {
+                            _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                                error = app.getString(R.string.mesh_pair_expired),
+                            )
+                            return@launch
+                        }
+                        continue
+                    }
+                    if (!status.completed) continue
+                    val encReply = status.encryptedReply
+                    val replyIv = status.replyIv
+                    if (encReply.isNullOrBlank() || replyIv.isNullOrBlank()) {
+                        _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                            error = app.getString(R.string.mesh_pair_failed),
+                        )
+                        return@launch
+                    }
+                    val peerInfo = runCatching { PairCrypto.decryptReply(encReply, replyIv, pairKey) }
+                        .getOrElse {
+                            _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                                error = app.getString(R.string.mesh_pair_failed),
+                            )
+                            return@launch
+                        }
+                    if (!PairCrypto.verifyDeviceInfo(peerInfo)) {
+                        _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                            error = app.getString(R.string.mesh_pair_fp_mismatch),
+                        )
+                        return@launch
+                    }
+                    val target = VaultPairedTarget(
+                        inboxId = peerInfo.inboxId.lowercase(),
+                        displayName = peerInfo.displayName,
+                        origin = peerInfo.origin.trimEnd('/'),
+                        publicKey = peerInfo.publicKey,
+                        fingerprint = peerInfo.fingerprint,
+                        publicUrl = SealDropLinks.buildInboxLink(
+                            peerInfo.inboxId.lowercase(),
+                            peerInfo.fingerprint,
+                            peerInfo.origin.trimEnd('/'),
+                        ),
+                        requiresPin = peerInfo.requiresPin,
+                        pairedAtEpochMs = System.currentTimeMillis(),
+                    )
+                    safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+                    syncLanRuntime()
+                    _twoWayPairHost.value = _twoWayPairHost.value?.copy(
+                        completed = true,
+                        pairedDeviceName = peerInfo.displayName,
+                        error = null,
+                    )
+                    _message.value = app.getString(R.string.mesh_pair_success, peerInfo.displayName)
+                    return@launch
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                _twoWayPairHost.value = TwoWayPairHostState(
+                    sourceInboxName = inbox.displayName,
+                    error = friendlyError(err, app.getString(R.string.mesh_pair_failed)),
+                )
+            } finally {
+                pairKey.fill(0)
+            }
+        }
+    }
+
+    fun cancelTwoWayPairing() {
+        pairPollJob?.cancel()
+        pairPollJob = null
+        _twoWayPairHost.value = null
+    }
+
+    fun completeTwoWayPairing(link: SealDropLink.PairDevice) {
+        val ownInbox = vaultState.value.personalInboxes.firstOrNull()
+        if (ownInbox == null) {
+            _selectedTab.value = SealTab.RECEIVE
+            _message.value = app.getString(R.string.mesh_pair_need_inbox)
+            return
+        }
+        _receiveBusy.value = true
+        viewModelScope.launch {
+            val pairKey = link.pairKey.copyOf()
+            try {
+                val client = clientFor(link.origin)
+                val session = withContext(Dispatchers.IO) { client.getPairSession(link.pairId) }
+                val offerInfo = PairCrypto.decryptOffer(session.encryptedOffer, session.offerIv, pairKey)
+                if (!PairCrypto.verifyDeviceInfo(offerInfo)) {
+                    _message.value = app.getString(R.string.mesh_pair_fp_mismatch)
+                    return@launch
+                }
+                val ownInfo = PairDeviceInfo(
+                    inboxId = ownInbox.inboxId,
+                    displayName = ownInbox.displayName,
+                    publicKey = ownInbox.publicKey,
+                    fingerprint = ownInbox.fingerprint,
+                    origin = ownInbox.origin,
+                    requiresPin = ownInbox.requiresPin,
+                )
+                val reply = PairCrypto.encryptReply(ownInfo, pairKey)
+                withContext(Dispatchers.IO) {
+                    client.completePairSession(
+                        link.pairId,
+                        PairCompleteRequest(
+                            encryptedReply = reply.ciphertext,
+                            replyIv = reply.iv,
+                        ),
+                    )
+                }
+                val target = VaultPairedTarget(
+                    inboxId = offerInfo.inboxId.lowercase(),
+                    displayName = offerInfo.displayName,
+                    origin = offerInfo.origin.trimEnd('/'),
+                    publicKey = offerInfo.publicKey,
+                    fingerprint = offerInfo.fingerprint,
+                    publicUrl = SealDropLinks.buildInboxLink(
+                        offerInfo.inboxId.lowercase(),
+                        offerInfo.fingerprint,
+                        offerInfo.origin.trimEnd('/'),
+                    ),
+                    requiresPin = offerInfo.requiresPin,
+                    pairedAtEpochMs = System.currentTimeMillis(),
+                )
+                safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+                syncLanRuntime()
+                _message.value = app.getString(R.string.mesh_pair_success, offerInfo.displayName)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                _message.value = friendlyError(err, app.getString(R.string.mesh_pair_failed))
+            } finally {
+                pairKey.fill(0)
+                _receiveBusy.value = false
+            }
+        }
+    }
+
+    fun startInboxOwnerSyncCode(sourceInbox: VaultInboxEntry? = null) {
+        val inbox = sourceInbox ?: vaultState.value.personalInboxes.firstOrNull()
+        if (inbox == null) {
+            _message.value = app.getString(R.string.mesh_pair_need_inbox)
+            return
+        }
+        if (_inboxSyncBusy.value) return
+        _inboxSyncBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                transfers.createHandoffCode(clientFor(inbox.origin), inbox.ownerUrl)
+            }.onSuccess { outcome ->
+                _inboxSyncShare.value = InboxSyncShareState(
+                    inboxName = inbox.displayName,
+                    code = outcome.code,
+                    deepLink = SealDropLinks.buildSyncLink(outcome.code),
+                    expiresAt = outcome.expiresAt,
+                )
+            }.onFailure { err ->
+                _message.value = friendlyError(err, app.getString(R.string.mesh_sync_failed))
+            }
+            _inboxSyncBusy.value = false
+        }
+    }
+
+    fun clearInboxSyncShare() {
+        _inboxSyncShare.value = null
+    }
+
+    // ─── Beam to Paired Target (Direct LAN or P2P Knock + Inbox Fallback) ────
+
+    fun startBeamToPairedTarget(
+        target: VaultPairedTarget,
+        senderName: String = "",
+        note: String = "",
+        uploadPin: String = "",
+    ) {
+        if (_sendBusy.value || activeTransfer.value != null || p2pState.value.isActive || lanDirectTransfer.transferState.value.isActive) {
+            _message.value = "Another transfer is already in progress."
+            return
+        }
+        val uris = _sendFiles.value.map { it.uri }
+        if (uris.isEmpty()) {
+            _message.value = "Choose a file to send first."
+            return
+        }
+        val nearby = nearbyDevices.value[target.inboxId]
+        val state = vaultState.value
+        val scopedPlus = plusTokenFor(target.origin)
+        _selectedTab.value = SealTab.SEND
+        _sendBusy.value = true
+
+        viewModelScope.launch {
+            try {
+                val prepared = transfers.prepareInput(uris, target.displayName, System.currentTimeMillis())
+                val stagedFile = prepared.tempZipFile ?: withContext(Dispatchers.IO) {
+                    val copy = File(app.cacheDir, "beam_send_${UUID.randomUUID()}.tmp")
+                    try {
+                        val src = transfers.openUriStream(requireNotNull(prepared.singleUri))
+                            ?: throw IllegalStateException("Unable to read selected file.")
+                        src.use { input ->
+                            FileOutputStream(copy).use { out -> input.copyTo(out) }
+                        }
+                        copy
+                    } catch (err: Throwable) {
+                        copy.delete()
+                        throw err
+                    }
+                }
+
+                if (nearby != null) {
+                    _activeBeam.value = ActiveBeamState(
+                        target = target,
+                        mode = "lan",
+                        filename = prepared.displayName,
+                        sizeBytes = prepared.sizeBytes,
+                        senderName = senderName,
+                        note = note,
+                        uploadPin = uploadPin,
+                        canFallback = true,
+                        statusText = app.getString(R.string.mesh_lan_sending_status, target.displayName),
+                    )
+                    lanDirectTransfer.sendFile(
+                        host = nearby.host,
+                        port = nearby.port,
+                        targetInboxId = target.inboxId,
+                        targetPublicKey = target.publicKey,
+                        stagedFile = stagedFile,
+                        displayName = prepared.displayName,
+                        mimeType = prepared.mimeType,
+                        senderName = senderName,
+                        note = note,
+                        ownsFile = true,
+                    ) { ok ->
+                        if (ok) {
+                            _activeBeam.value = null
+                            clearSendFiles()
+                            _message.value = app.getString(R.string.mesh_lan_sent_msg, target.displayName)
+                        } else if (_activeBeam.value?.mode == "lan") {
+                            val errMsg = (lanDirectTransfer.transferState.value.phase as? LanTransferPhase.Failed)?.message
+                                ?: app.getString(R.string.mesh_lan_failed_msg)
+                            _activeBeam.value = _activeBeam.value?.copy(error = errMsg, statusText = null)
+                        }
+                    }
+                } else {
+                    _activeBeam.value = ActiveBeamState(
+                        target = target,
+                        mode = "knock",
+                        countdownSeconds = KNOCK_TIMEOUT_SECONDS,
+                        filename = prepared.displayName,
+                        sizeBytes = prepared.sizeBytes,
+                        senderName = senderName,
+                        note = note,
+                        uploadPin = uploadPin,
+                        canFallback = true,
+                        statusText = app.getString(R.string.mesh_knocking_status, target.displayName),
+                    )
+                    p2pManager.startSend(
+                        origin = state.serverUrl,
+                        stagedFile = stagedFile,
+                        displayName = prepared.displayName,
+                        mimeType = prepared.mimeType,
+                        note = note,
+                        plusToken = plusTokenFor(state.serverUrl),
+                        ownsFile = true,
+                        onRoomCreated = { roomId, masterKeyB64 ->
+                            val payload = P2PKnockPayload(
+                                roomId = roomId,
+                                masterKey = masterKeyB64,
+                                filename = prepared.displayName,
+                                mimeType = prepared.mimeType,
+                                sizeBytes = prepared.sizeBytes,
+                                senderName = senderName.trim().takeIf { it.isNotEmpty() }?.take(80),
+                                note = note.trim().takeIf { it.isNotEmpty() }?.take(1000),
+                            )
+                            val encrypted = P2PKnockCrypto.encrypt(payload, target.inboxId, target.publicKey)
+                            val targetClient = clientFor(target.origin)
+                            val (turnstileToken, grant) = transfers.resolveP2PUploadAuth(
+                                client = targetClient,
+                                origin = target.origin,
+                                plusToken = scopedPlus,
+                            )
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    targetClient.sendInboxKnock(
+                                        inboxId = target.inboxId,
+                                        body = InboxKnockRequest(
+                                            keyExchange = encrypted.keyExchange,
+                                            kemCiphertext = encrypted.kemCiphertext,
+                                            wrappedKey = encrypted.wrappedKey,
+                                            wrappedKeyIv = encrypted.wrappedKeyIv,
+                                            encryptedPayload = encrypted.encryptedPayload,
+                                            payloadIv = encrypted.payloadIv,
+                                            turnstileToken = turnstileToken,
+                                        ),
+                                        pin = uploadPin.trim().takeIf { it.isNotEmpty() },
+                                        authGrant = grant,
+                                        plusToken = scopedPlus,
+                                    )
+                                }
+                            } catch (err: Throwable) {
+                                val msg = friendlyError(err, app.getString(R.string.mesh_knock_failed_msg))
+                                _activeBeam.value = _activeBeam.value?.copy(error = msg, statusText = null)
+                                throw err
+                            }
+                            startKnockCountdown()
+                        },
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val msg = friendlyError(err, app.getString(R.string.mesh_beam_failed_msg))
+                _activeBeam.value = _activeBeam.value?.copy(error = msg, statusText = null)
+                _message.value = msg
+            } finally {
+                _sendBusy.value = false
+            }
+        }
+    }
+
+    private fun startKnockCountdown() {
+        knockCountdownJob?.cancel()
+        knockCountdownJob = viewModelScope.launch {
+            var remaining = KNOCK_TIMEOUT_SECONDS
+            while (isActive && remaining > 0) {
+                val beam = _activeBeam.value ?: return@launch
+                if (beam.mode != "knock") return@launch
+                _activeBeam.value = beam.copy(countdownSeconds = remaining)
+                delay(1_000L)
+                remaining -= 1
+                val phase = p2pManager.state.value.phase
+                if (phase !is P2PPhase.CreatingRoom && phase !is P2PPhase.WaitingForPeer) {
+                    return@launch
+                }
+            }
+            if (_activeBeam.value?.mode == "knock") {
+                fallbackBeamToInbox()
+            }
+        }
+    }
+
+    fun fallbackBeamToInbox() {
+        val beam = _activeBeam.value ?: return
+        val uris = _sendFiles.value.map { it.uri }
+        if (uris.isEmpty()) {
+            cancelActiveBeam()
+            return
+        }
+        knockCountdownJob?.cancel()
+        knockCountdownJob = null
+        if (p2pManager.state.value.isActive) p2pManager.reset()
+        if (lanDirectTransfer.transferState.value.isActive) lanDirectTransfer.cancelTransfer()
+        lanDirectTransfer.resetState()
+
+        _activeBeam.value = beam.copy(
+            mode = "fallback",
+            canFallback = false,
+            error = null,
+            statusText = app.getString(R.string.mesh_sending_inbox_fallback),
+        )
+        _sendBusy.value = true
+        viewModelScope.launch {
+            runCatching {
+                val client = clientFor(beam.target.origin)
+                val info = transfers.loadPersonalInboxPublicInfo(client, beam.target.inboxId)
+                transfers.uploadToPersonalInbox(
+                    client = client,
+                    origin = beam.target.origin,
+                    inboxId = beam.target.inboxId,
+                    info = info,
+                    pinnedFingerprint = beam.target.fingerprint,
+                    uris = uris,
+                    senderName = beam.senderName,
+                    note = beam.note,
+                    uploadPin = beam.uploadPin,
+                    plusToken = plusTokenFor(beam.target.origin),
+                )
+            }.onSuccess {
+                _activeBeam.value = null
+                clearSendFiles()
+                _message.value = app.getString(R.string.mesh_fallback_delivered_msg, beam.target.displayName)
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    val msg = friendlyError(err, app.getString(R.string.mesh_beam_failed_msg))
+                    _activeBeam.value = _activeBeam.value?.copy(error = msg, statusText = null)
+                    _message.value = msg
+                }
+            }
+            _sendBusy.value = false
+        }
+    }
+
+    fun sendStagedFilesToInbox(target: VaultPairedTarget, senderName: String = "", note: String = "", uploadPin: String = "") {
+        val uris = _sendFiles.value.map { it.uri }
+        if (uris.isEmpty()) {
+            openPairedTarget(target)
+            return
+        }
+        _activeBeam.value = ActiveBeamState(
+            target = target,
+            mode = "fallback",
+            senderName = senderName,
+            note = note,
+            uploadPin = uploadPin,
+            canFallback = false,
+        )
+        fallbackBeamToInbox()
+    }
+
+    fun cancelActiveBeam() {
+        knockCountdownJob?.cancel()
+        knockCountdownJob = null
+        if (_activeBeam.value?.mode == "knock" || p2pManager.state.value.isActive) {
+            p2pManager.cancel()
+        }
+        if (_activeBeam.value?.mode == "lan" || lanDirectTransfer.transferState.value.isActive) {
+            lanDirectTransfer.cancelTransfer()
+            lanDirectTransfer.resetState()
+        }
+        _activeBeam.value = null
+    }
+
     fun wipeVault() {
         val secretUris = _sendFiles.value.map { it.uri }
         if (secretUris.isNotEmpty()) {
@@ -1071,13 +1950,25 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         clearOwnerInboxKeys(_ownerInbox.value)
         clearPersonalInboxKeys(_personalInboxState.value)
         _openPreview.value?.clearKey()
+        pairPollJob?.cancel()
+        knockPollJob?.cancel()
+        knockCountdownJob?.cancel()
+        lanDiscovery.stop()
+        lanDirectTransfer.stopAll()
         vault.wipeAll()
         _plusStatus.value = null
         _ownerInbox.value = null
         _personalInboxState.value = null
         _externalInboxState.value = null
+        _twoWayPairHost.value = null
+        _inboxSyncShare.value = null
+        _activeBeam.value = null
+        _incomingKnock.value = null
+        dismissedKnockIds.clear()
         _unreadInboxCounts.value = emptyMap()
         inboxPollPrefs.edit().clear().apply()
+        InboxPollScheduler.syncSchedule(app, hasInboxes = false)
+        p2pManager.reset()
         _openPreview.value = null
         _settingsFeedback.value = "Encrypted vault wiped."
         _message.value = "Encrypted vault wiped."
@@ -1114,6 +2005,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess { entry ->
                 safeVaultWrite { vault.addOrUpdateInbox(entry) }
+                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                syncLanRuntime()
+                startKnockPollingLoop()
                 openSavedPersonalInbox(entry)
                 _message.value = "Personal Sealed Inbox created."
                 onSuccess()
@@ -1132,6 +2026,9 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 transfers.importPersonalInboxOwnerLink(clientFor(link.origin), link)
             }.onSuccess { entry ->
                 safeVaultWrite { vault.addOrUpdateInbox(entry) }
+                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                syncLanRuntime()
+                startKnockPollingLoop()
                 openSavedPersonalInbox(entry)
                 _message.value = "Personal Sealed Inbox loaded."
                 onSuccess()
@@ -1321,8 +2218,10 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 clearPersonalInboxKeys(_personalInboxState.value)
                 _personalInboxState.value = null
                 _unreadInboxCounts.value = _unreadInboxCounts.value - current.inboxId
-                inboxPollPrefs.edit().remove("count_${current.inboxId}").apply()
+                inboxPollPrefs.edit().remove(InboxPollWorker.countPrefKey(current.inboxId)).apply()
                 safeVaultWrite { vault.removeInbox(current.inboxId) }
+                InboxPollScheduler.syncSchedule(app, vaultState.value.personalInboxes.isNotEmpty())
+                syncLanRuntime()
                 _message.value = "Personal Sealed Inbox permanently burned."
             }.onFailure { err ->
                 _message.value = friendlyError(err, "Could not burn inbox.")
@@ -1344,14 +2243,14 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 val summary = runCatching {
                     transfers.getPersonalInboxSummary(clientFor(entry.origin), entry.inboxId, entry.ownerToken)
                 }.getOrNull() ?: continue
-                val key = "count_${entry.inboxId}"
+                val key = InboxPollWorker.countPrefKey(entry.inboxId)
                 val lastKnown = inboxPollPrefs.getInt(key, entry.pendingFileCount)
                 if (summary.fileCount > lastKnown) {
                     val delta = summary.fileCount - lastKnown
                     val updatedUnread = (nextUnread[entry.inboxId] ?: 0) + delta
                     nextUnread[entry.inboxId] = updatedUnread
                     inboxPollPrefs.edit().putInt(key, summary.fileCount).apply()
-                    notifyInboxFilesArrived(entry.displayName, delta, entry.inboxId.hashCode())
+                    notifyInboxFilesArrived(entry.inboxId, entry.displayName, delta)
                 } else if (summary.fileCount < lastKnown) {
                     inboxPollPrefs.edit().putInt(key, summary.fileCount.coerceAtLeast(0)).apply()
                     nextUnread[entry.inboxId] = (nextUnread[entry.inboxId] ?: 0).coerceAtMost(summary.fileCount.coerceAtLeast(0))
@@ -1362,23 +2261,8 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun notifyInboxFilesArrived(inboxName: String, delta: Int, notificationId: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        runCatching {
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val label = if (delta == 1) "1 new encrypted file" else "$delta new encrypted files"
-            val notif = NotificationCompat.Builder(app, SealDropApp.TRANSFER_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle(inboxName)
-                .setContentText(label)
-                .setAutoCancel(true)
-                .build()
-            nm.notify(notificationId, notif)
-        }.getOrNull()
+    private fun notifyInboxFilesArrived(inboxId: String, inboxName: String, delta: Int) {
+        InboxPollWorker.postInboxArrivedNotification(app, inboxId, inboxName, delta)
     }
 
     fun openDomainInbox(origin: String, domain: String) {
@@ -1480,6 +2364,12 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
         openExternalInbox(target.origin, target.inboxId, target.fingerprint)
     }
 
+    fun removePairedTarget(inboxId: String) {
+        safeVaultWrite { vault.removePairedTarget(inboxId) }
+        syncLanRuntime()
+        _message.value = "Device removed from paired targets."
+    }
+
     fun togglePairExternalInbox() {
         val current = _externalInboxState.value ?: return
         val info = current.info ?: return
@@ -1501,6 +2391,7 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
                 pairedAtEpochMs = System.currentTimeMillis(),
             )
             safeVaultWrite { vault.addOrUpdatePairedTarget(target) }
+            syncLanRuntime()
             _message.value = "Paired ${info.displayName} for 1-tap sending."
         }
     }
@@ -1576,9 +2467,21 @@ class SealDropViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         loadJob?.cancel()
+        pairPollJob?.cancel()
+        knockPollJob?.cancel()
+        knockCountdownJob?.cancel()
+        lanDiscovery.stop()
+        lanDirectTransfer.stopAll()
+        p2pManager.dispose()
         clearOwnerInboxKeys(_ownerInbox.value)
         clearPersonalInboxKeys(_personalInboxState.value)
         _openPreview.value?.clearKey()
         super.onCleared()
+    }
+
+    companion object {
+        private const val KNOCK_POLL_INTERVAL_MS = 4_000L
+        private const val PAIR_POLL_INTERVAL_MS = 2_000L
+        private const val KNOCK_TIMEOUT_SECONDS = 15
     }
 }
