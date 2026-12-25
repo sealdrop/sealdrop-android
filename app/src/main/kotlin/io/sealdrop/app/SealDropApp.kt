@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import io.sealdrop.app.auth.TurnstileManager
+import io.sealdrop.app.inbox.InboxPollScheduler
 import io.sealdrop.app.security.KeystoreVault
 import io.sealdrop.app.transfer.TransferManager
 import io.sealdrop.core.api.SealDropClient
@@ -28,6 +29,7 @@ class SealDropApp : Application() {
         turnstileManager = TurnstileManager()
         transferManager = TransferManager(this, turnstileManager)
         createNotificationChannel()
+        InboxPollScheduler.syncSchedule(this, vault.state.value.personalInboxes.isNotEmpty())
         val cleanupExec = Executors.newSingleThreadExecutor()
         cleanupExec.execute {
             runCatching { transferManager.cleanupStaleCacheFiles() }
@@ -37,7 +39,7 @@ class SealDropApp : Application() {
 
     private fun createNotificationChannel() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
+        val transferChannel = NotificationChannel(
             TRANSFER_CHANNEL_ID,
             getString(R.string.transfer_channel_name),
             NotificationManager.IMPORTANCE_LOW,
@@ -45,10 +47,20 @@ class SealDropApp : Application() {
             description = getString(R.string.transfer_channel_desc)
             setShowBadge(false)
         }
-        manager.createNotificationChannel(channel)
+        val inboxChannel = NotificationChannel(
+            INBOX_CHANNEL_ID,
+            getString(R.string.inbox_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = getString(R.string.inbox_channel_desc)
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(transferChannel)
+        manager.createNotificationChannel(inboxChannel)
     }
 
     companion object {
         const val TRANSFER_CHANNEL_ID = "sealdrop_transfers"
+        const val INBOX_CHANNEL_ID = "sealdrop_inbox_alerts"
     }
 }

@@ -1,7 +1,18 @@
 package io.sealdrop.core.api
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 @Serializable
 data class BrowserAuthGrant(
@@ -310,6 +321,131 @@ data class InboxOwnerSummaryResponse(
     @SerialName("file_count") val fileCount: Int,
     @SerialName("is_paused") val isPaused: Boolean,
     @SerialName("auto_paused_reason") val autoPausedReason: String? = null,
+    @SerialName("pending_knock_count") val pendingKnockCount: Int = 0,
+)
+
+@Serializable
+data class OkResponse(
+    val ok: Boolean = true,
+)
+
+@Serializable
+data class PairCreateRequest(
+    @SerialName("encrypted_offer") val encryptedOffer: String,
+    @SerialName("offer_iv") val offerIv: String,
+)
+
+@Serializable
+data class PairCreateResponse(
+    @SerialName("pair_id") val pairId: String,
+    @SerialName("host_token") val hostToken: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class PairSessionResponse(
+    @SerialName("pair_id") val pairId: String,
+    @SerialName("encrypted_offer") val encryptedOffer: String,
+    @SerialName("offer_iv") val offerIv: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class PairCompleteRequest(
+    @SerialName("encrypted_reply") val encryptedReply: String,
+    @SerialName("reply_iv") val replyIv: String,
+)
+
+@Serializable
+data class PairCompleteResponse(
+    val ok: Boolean = true,
+)
+
+@Serializable
+data class PairStatusResponse(
+    val completed: Boolean,
+    @SerialName("encrypted_reply") val encryptedReply: String? = null,
+    @SerialName("reply_iv") val replyIv: String? = null,
+)
+
+@Serializable
+data class InboxKnockRequest(
+    @SerialName("key_exchange") val keyExchange: String = "xwing-v1",
+    @SerialName("kem_ciphertext") val kemCiphertext: String,
+    @SerialName("wrapped_key") val wrappedKey: String,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+    @SerialName("encrypted_payload") val encryptedPayload: String,
+    @SerialName("payload_iv") val payloadIv: String,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class InboxKnockResponse(
+    @SerialName("knock_id") val knockId: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class InboxKnockEntry(
+    @SerialName("knock_id") val knockId: String,
+    @SerialName("key_exchange") val keyExchange: String,
+    @SerialName("kem_ciphertext") val kemCiphertext: String,
+    @SerialName("wrapped_key") val wrappedKey: String,
+    @SerialName("wrapped_key_iv") val wrappedKeyIv: String,
+    @SerialName("encrypted_payload") val encryptedPayload: String,
+    @SerialName("payload_iv") val payloadIv: String,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+@Serializable
+data class InboxOwnerKnocksResponse(
+    val knocks: List<InboxKnockEntry> = emptyList(),
+)
+
+object IceServerUrlsSerializer : KSerializer<List<String>> {
+    private val listSerializer = ListSerializer(String.serializer())
+    override val descriptor: SerialDescriptor = listSerializer.descriptor
+
+    override fun deserialize(decoder: Decoder): List<String> {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return listSerializer.deserialize(decoder)
+        return when (val element = jsonDecoder.decodeJsonElement()) {
+            is JsonPrimitive -> {
+                val single = element.contentOrNull?.trim()
+                if (single.isNullOrEmpty()) emptyList() else listOf(single)
+            }
+            is JsonArray -> element.mapNotNull { item ->
+                (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            else -> throw SerializationException("Expected string or string array for ICE server urls")
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: List<String>) {
+        listSerializer.serialize(encoder, value)
+    }
+}
+
+@Serializable
+data class P2PIceServer(
+    @Serializable(with = IceServerUrlsSerializer::class) val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null,
+)
+
+@Serializable
+data class P2PRoomCreateRequest(
+    @SerialName("join_token_hash") val joinTokenHash: String,
+    @SerialName("turnstile_token") val turnstileToken: String? = null,
+)
+
+@Serializable
+data class P2PRoomCreateResponse(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("host_token") val hostToken: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("ice_servers") val iceServers: List<P2PIceServer> = emptyList(),
 )
 
 class SealDropApiException(

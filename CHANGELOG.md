@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5 (2026-12-25)
+
+- Added Direct P2P (WebRTC) sending & receiving via a zero-bloat hidden system `WebView` bridge with `/p/` App Links and golden-vector-verified `:core` crypto.
+- Added 100% FOSS `WorkManager` periodic background inbox arrival alerts (`GET /api/inbox/:id/owner/summary`, zero FCM / Play Services).
+- Added **free-tier Device Mesh**: Two-Way Pairing QR + owner-key sync, Zero-Knowledge P2P Knock with 1-tap inbox fallback, and opt-in Private LAN Discovery (`_sealdrop._tcp.`) with Direct LAN TCP streaming.
+- Redesigned Personal Inbox with 3-step onboarding, files-first owner card + Settings bottom sheet, Paired Devices management in Settings, XXE-free `expat` API-level checker, and full `en`/`cs`/`mk` localization.
+
 ## 0.2.4 (2026-12-24)
 
 - Added Personal Sealed Inbox & 1-tap cross-device pairing with `/to/` App Links and custom-domain `/to/@domain` DNS TXT resolution (full 32-byte SHA-256 fingerprint verification).

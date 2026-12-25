@@ -22,10 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Inbox
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
 import io.sealdrop.app.security.VaultDropEntry
+import io.sealdrop.app.security.VaultInboxEntry
 import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.GlassIconBadge
@@ -101,6 +104,7 @@ fun ReceiveScreen(
     val context = LocalContext.current
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
     val vaultState by viewModel.vaultState.collectAsState()
+    val plusStatus by viewModel.plusStatus.collectAsState()
     val busy by viewModel.receiveBusy.collectAsState()
     val downloadingFileId by viewModel.downloadingFileId.collectAsState()
     val ownerInbox by viewModel.ownerInbox.collectAsState()
@@ -119,6 +123,9 @@ fun ReceiveScreen(
     var renamingDrop by remember { mutableStateOf<VaultDropEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
     var showCreateInbox by remember { mutableStateOf(false) }
+    var createInboxMode by remember { mutableStateOf("create") }
+    var showLinkDevice by remember { mutableStateOf(false) }
+    var linkDeviceInbox by remember { mutableStateOf<VaultInboxEntry?>(null) }
 
     val externalPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -170,8 +177,19 @@ fun ReceiveScreen(
                 context = context,
                 viewModel = viewModel,
                 onShowQr = { title, link -> qrContent = title to link },
+                onLinkDevice = {
+                    linkDeviceInbox = vaultState.personalInboxes.firstOrNull { it.inboxId == owner.inboxId }
+                    showLinkDevice = true
+                },
                 onRequestNotifications = onRequestNotifications,
             )
+            if (showLinkDevice) {
+                DeviceLinkModalSheet(
+                    sourceInbox = linkDeviceInbox,
+                    viewModel = viewModel,
+                    onDismiss = { showLinkDevice = false },
+                )
+            }
             Spacer(Modifier.height(16.dp))
             return@Column
         }
@@ -389,16 +407,58 @@ fun ReceiveScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SealSectionLabel(stringResource(R.string.inbox_section_title), Icons.Rounded.Inbox, tint = SealColors.Cyan)
-                TextButton(onClick = { showCreateInbox = true }) {
-                    Text(stringResource(R.string.inbox_new_btn), color = SealColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                if (vaultState.personalInboxes.isNotEmpty()) {
+                    TextButton(onClick = {
+                        createInboxMode = "create"
+                        showCreateInbox = true
+                    }) {
+                        Text(stringResource(R.string.inbox_new_btn), color = SealColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
                 }
             }
+            Text(
+                stringResource(R.string.inbox_section_subtitle),
+                color = SealColors.TextTertiary,
+                fontSize = 12.sp,
+            )
             if (vaultState.personalInboxes.isEmpty()) {
-                Text(
-                    stringResource(R.string.inbox_empty_hint),
-                    color = SealColors.TextTertiary,
-                    fontSize = 12.sp,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.04f))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.inbox_onboarding_headline),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                    Text(stringResource(R.string.inbox_step_keys), color = SealColors.TextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                    Text(stringResource(R.string.inbox_step_share), color = SealColors.TextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                    Text(stringResource(R.string.inbox_step_expiry), color = SealColors.TextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+                GlowPrimaryButton(
+                    text = stringResource(R.string.inbox_setup_btn),
+                    icon = Icons.Rounded.Inbox,
+                    onClick = {
+                        createInboxMode = "create"
+                        showCreateInbox = true
+                    },
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    TextButton(onClick = {
+                        createInboxMode = "import"
+                        showCreateInbox = true
+                    }) {
+                        Text(stringResource(R.string.inbox_import_link_btn), color = SealColors.Cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             } else {
                 vaultState.personalInboxes.forEach { inbox ->
                     val unread = unreadInboxCounts[inbox.inboxId] ?: 0
@@ -432,13 +492,44 @@ fun ReceiveScreen(
                             tint = SealColors.Cyan,
                             modifier = Modifier.size(20.dp).clickable { qrContent = inbox.displayName to inbox.publicUrl },
                         )
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = SealColors.TextTertiary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SealColors.Success.copy(alpha = 0.12f))
+                        .border(1.dp, SealColors.Success.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            linkDeviceInbox = vaultState.personalInboxes.firstOrNull()
+                            showLinkDevice = true
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Devices, contentDescription = null, tint = SealColors.Success, modifier = Modifier.size(16.dp))
+                    Text(
+                        stringResource(R.string.mesh_link_device_btn),
+                        color = SealColors.Success,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
                 }
             }
         }
 
         if (showCreateInbox) {
             CreatePersonalInboxDialog(
+                initialMode = createInboxMode,
+                isPlus = plusStatus?.active == true,
                 busy = busy,
                 onDismiss = { showCreateInbox = false },
                 onCreate = { name, pin ->
@@ -452,19 +543,24 @@ fun ReceiveScreen(
             )
         }
 
-        // Default Mode: Upload window card matching iOS ReceiveView
+        // Default Mode: One-time disposable drop link card
         SealCard(tint = SealColors.Cyan, contentPadding = 14.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SealSectionLabel("Upload window", Icons.Rounded.Schedule, tint = SealColors.Cyan)
+                SealSectionLabel(stringResource(R.string.inbox_temp_drop_title), Icons.Rounded.Schedule, tint = SealColors.Cyan)
                 SealChip("X-Wing PQ", tint = SealColors.Cyan)
             }
             Text(
-                text = receiveExpiryDescription(expiryPreset),
+                text = stringResource(R.string.inbox_temp_drop_subtitle),
                 color = SealColors.TextTertiary,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = receiveExpiryDescription(expiryPreset),
+                color = SealColors.TextSecondary,
                 fontSize = 12.5.sp,
             )
             SealSegmentedControl(
@@ -650,6 +746,14 @@ fun ReceiveScreen(
             subtitle = "Scan to upload files directly into this drop",
             content = url,
             onDismiss = { qrContent = null },
+        )
+    }
+
+    if (showLinkDevice) {
+        DeviceLinkModalSheet(
+            sourceInbox = linkDeviceInbox,
+            viewModel = viewModel,
+            onDismiss = { showLinkDevice = false },
         )
     }
 

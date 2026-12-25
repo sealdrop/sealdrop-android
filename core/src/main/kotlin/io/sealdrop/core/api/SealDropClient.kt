@@ -2,6 +2,7 @@ package io.sealdrop.core.api
 
 import io.sealdrop.core.crypto.Base64Url
 import io.sealdrop.core.crypto.CryptoEngine
+import io.sealdrop.core.crypto.P2PCrypto
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -450,6 +451,108 @@ class SealDropClient(
         executeEmpty(req)
     }
 
+    // ─── Two-Way Device Pairing ──────────────────────────────────────────────
+
+    fun createPairSession(body: PairCreateRequest): PairCreateResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", "pair"))
+            .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
+            .build()
+        return executeJson(req)
+    }
+
+    fun getPairSession(pairId: String): PairSessionResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", "pair", pairId.trim().lowercase()))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun completePairSession(pairId: String, body: PairCompleteRequest): PairCompleteResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", "pair", pairId.trim().lowercase(), "complete"))
+            .post(json.encodeToString(body).toRequestBody(JSON_MEDIA))
+            .build()
+        return executeJson(req)
+    }
+
+    fun getPairSessionStatus(pairId: String, hostToken: String): PairStatusResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", "pair", pairId.trim().lowercase(), "status"))
+            .header(HEADER_PAIR_HOST_TOKEN, validateHeaderValue(hostToken, "Pair host token"))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    // ─── Zero-Knowledge P2P Knock ────────────────────────────────────────────
+
+    fun sendInboxKnock(
+        inboxId: String,
+        body: InboxKnockRequest,
+        pin: String? = null,
+        authGrant: BrowserAuthGrant? = null,
+        plusToken: String? = null,
+    ): InboxKnockResponse {
+        val builder = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId.trim().lowercase(), "knock"))
+            .applyGrantHeaders(authGrant)
+            .applyPlusHeader(plusToken)
+        if (!pin.isNullOrBlank()) {
+            builder.header(HEADER_INBOX_PIN, validateHeaderValue(pin, "Inbox PIN"))
+        }
+        return executeJson(builder.post(json.encodeToString(body).toRequestBody(JSON_MEDIA)).build())
+    }
+
+    fun getInboxOwnerKnocks(inboxId: String, ownerToken: String): InboxOwnerKnocksResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId.trim().lowercase(), "owner", "knocks"))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .get()
+            .build()
+        return executeJson(req)
+    }
+
+    fun deleteInboxKnock(inboxId: String, knockId: String, ownerToken: String): OkResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "inbox", inboxId.trim().lowercase(), "owner", "knocks", knockId.trim()))
+            .header(HEADER_INBOX_OWNER_TOKEN, validateHeaderValue(ownerToken, "Inbox owner token"))
+            .delete()
+            .build()
+        return executeJson(req)
+    }
+
+    // ─── Direct P2P (WebRTC Signaling) ───────────────────────────────────────
+
+    fun createP2PRoom(
+        request: P2PRoomCreateRequest,
+        grant: BrowserAuthGrant? = null,
+        plusToken: String? = null,
+    ): P2PRoomCreateResponse {
+        val req = Request.Builder()
+            .url(apiUrl("api", "p2p", "rooms"))
+            .applyGrantHeaders(grant)
+            .applyPlusHeader(plusToken)
+            .post(json.encodeToString(request).toRequestBody(JSON_MEDIA))
+            .build()
+        return executeJson(req)
+    }
+
+    fun p2pWebSocketUrl(roomId: String): String {
+        val cleanId = roomId.trim().lowercase()
+        require(P2PCrypto.isValidRoomId(cleanId)) { "invalid room id" }
+        val wsScheme = if (originUrl.scheme == "http") "ws" else "wss"
+        val defaultPort = if (originUrl.scheme == "http") 80 else 443
+        val hostPart = if (':' in originUrl.host && !originUrl.host.startsWith("[")) {
+            "[${originUrl.host}]"
+        } else {
+            originUrl.host
+        }
+        val portPart = if (originUrl.port != defaultPort) ":${originUrl.port}" else ""
+        return "$wsScheme://$hostPart$portPart/api/p2p/rooms/$cleanId/ws"
+    }
+
     private fun <T> executeTracked(req: Request, block: (Response) -> T): T {
         val call = http.newCall(req)
         activeCalls.add(call)
@@ -515,6 +618,7 @@ class SealDropClient(
         const val HEADER_DELETE_TOKEN = "X-Delete-Token"
         const val HEADER_INBOX_OWNER_TOKEN = "X-Inbox-Owner-Token"
         const val HEADER_INBOX_PIN = "X-Inbox-Pin"
+        const val HEADER_PAIR_HOST_TOKEN = "X-Pair-Host-Token"
         const val HEADER_UPLOAD_GRANT = "X-CLI-Upload-Grant"
         const val HEADER_DEVICE_SECRET = "X-CLI-Device-Secret"
         const val HEADER_PLUS_TOKEN = "X-SealDrop-Plus-Token"

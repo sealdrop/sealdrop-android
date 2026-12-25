@@ -1,0 +1,3 @@
+- Add Direct P2P (WebRTC) sending & receiving with /p/ App Links and WorkManager periodic inbox arrival alerts (100% FOSS).
+- Add free-tier Device Mesh: Two-Way Pairing QR, Zero-Knowledge P2P Knock with 1-tap inbox fallback, and opt-in Private LAN Discovery (_sealdrop._tcp) with Direct LAN TCP streaming.
+- Redesign Personal Inbox with 3-step onboarding, Settings sheet, Paired Devices management, and full en/cs/mk localization.

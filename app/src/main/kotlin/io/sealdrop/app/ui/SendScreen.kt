@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -44,9 +46,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -81,6 +86,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.sealdrop.app.R
 import io.sealdrop.app.SealDropViewModel
+import io.sealdrop.app.p2p.P2PRole
+import io.sealdrop.app.security.VaultPairedTarget
 import io.sealdrop.app.theme.FileTypeBadge
 import io.sealdrop.app.theme.Formatters
 import io.sealdrop.app.theme.GlowPrimaryButton
@@ -96,6 +103,8 @@ import io.sealdrop.app.transfer.ProtectionMode
 import io.sealdrop.core.crypto.Padding
 import io.sealdrop.core.crypto.PaddingLevel
 import io.sealdrop.core.crypto.PassphraseCrypto
+
+private enum class SendDeliveryMode { CLOUD, DIRECT_P2P }
 
 private val SEND_EXPIRY_OPTIONS = listOf(
     "open-once" to "Once",
@@ -127,8 +136,15 @@ fun SendScreen(
     val selectedFiles by viewModel.sendFiles.collectAsState()
     val vaultState by viewModel.vaultState.collectAsState()
     val busy by viewModel.sendBusy.collectAsState()
+    val p2pState by viewModel.p2pState.collectAsState()
+    val nearbyDevices by viewModel.nearbyDevices.collectAsState()
+    val activeBeam by viewModel.activeBeam.collectAsState()
+    val lanTransferState by viewModel.lanTransferState.collectAsState()
     val resetToken by viewModel.sendDraftResetToken.collectAsState()
 
+    var deliveryMode by remember { mutableStateOf(SendDeliveryMode.CLOUD) }
+    var beamDialogTarget by remember { mutableStateOf<VaultPairedTarget?>(null) }
+    var beamPinDraft by remember { mutableStateOf("") }
     var expiryPreset by remember { mutableStateOf("open-once") }
     var paddingLevel by remember { mutableStateOf(PaddingLevel.STANDARD) }
     var protectionMode by remember { mutableStateOf(ProtectionMode.LINK_ONLY) }
@@ -202,7 +218,23 @@ fun SendScreen(
                 onSettingsClick = viewModel::openSettings,
             )
 
-            if (!hasFiles) {
+            val beam = activeBeam
+            if (beam != null) {
+                BeamProgressCard(
+                    beam = beam,
+                    lanState = lanTransferState,
+                    onFallbackToInbox = viewModel::fallbackBeamToInbox,
+                    onCancel = viewModel::cancelActiveBeam,
+                )
+            } else if (p2pState.role == P2PRole.SENDING) {
+                P2PSenderCard(
+                    state = p2pState,
+                    context = context,
+                    onCancel = viewModel::cancelP2P,
+                    onDone = { viewModel.resetP2P(clearSendFiles = true) },
+                    onCopied = { viewModel.showMessage(copiedMessage) },
+                )
+            } else if (!hasFiles) {
                 // Hero Drop Zone Card matching iOS logoAndPickerButton
                 SealCard(
                     contentPadding = 0.dp,
@@ -274,19 +306,22 @@ fun SendScreen(
                     )
                 }
 
-                // Recent Sent Section
+                // Paired Devices & Own Inboxes Quick Strip
                 if (vaultState.pairedTargets.isNotEmpty() || vaultState.personalInboxes.isNotEmpty()) {
                     SealCard(tint = SealColors.Cyan) {
                         SealSectionLabel(stringResource(R.string.inbox_send_to_device), Icons.Rounded.Key, tint = SealColors.Cyan)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            vaultState.pairedTargets.take(3).forEach { target ->
-                                SealChip(
-                                    text = target.displayName,
-                                    tint = SealColors.Cyan,
-                                    modifier = Modifier.clickable { viewModel.openPairedTarget(target) },
+                            vaultState.pairedTargets.forEach { target ->
+                                val isNearby = target.inboxId in nearbyDevices
+                                PairedTargetChip(
+                                    label = target.displayName,
+                                    isNearby = isNearby,
+                                    onClick = { viewModel.openPairedTarget(target) },
                                 )
                             }
                             vaultState.personalInboxes
@@ -492,6 +527,64 @@ fun SendScreen(
                     }
                 }
 
+                // Paired Device Beam Strip (when files are staged)
+                if (vaultState.pairedTargets.isNotEmpty()) {
+                    SealCard(tint = SealColors.Cyan, contentPadding = 14.dp) {
+                        SealSectionLabel(stringResource(R.string.mesh_beam_to_device_title), Icons.Rounded.SwapHoriz, tint = SealColors.Cyan)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            vaultState.pairedTargets.forEach { target ->
+                                val isNearby = target.inboxId in nearbyDevices
+                                PairedTargetChip(
+                                    label = target.displayName,
+                                    isNearby = isNearby,
+                                    onClick = {
+                                        beamPinDraft = ""
+                                        beamDialogTarget = target
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Delivery mode toggle: Cloud vs Direct P2P
+                SealSegmentedControl(
+                    options = listOf(
+                        SendDeliveryMode.CLOUD to stringResource(R.string.p2p_mode_cloud),
+                        SendDeliveryMode.DIRECT_P2P to stringResource(R.string.p2p_mode_direct),
+                    ),
+                    selected = deliveryMode,
+                    onSelect = { deliveryMode = it },
+                )
+
+                if (deliveryMode == SendDeliveryMode.DIRECT_P2P) {
+                    SealCard(tint = SealColors.Cyan, contentPadding = 14.dp) {
+                        SealSectionLabel(
+                            text = stringResource(R.string.p2p_intro_title),
+                            icon = Icons.Rounded.SwapHoriz,
+                            tint = SealColors.Cyan,
+                        )
+                        Text(
+                            text = stringResource(R.string.p2p_intro_body),
+                            color = SealColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                        )
+                        SealGlassTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            placeholder = stringResource(R.string.p2p_note_placeholder),
+                            tint = SealColors.Cyan,
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 4,
+                        )
+                    }
+                } else {
                 // Expiry Card
                 SealCard(contentPadding = 14.dp) {
                     SealSectionLabel("Expiry", Icons.Rounded.Schedule, tint = SealColors.Accent)
@@ -736,11 +829,12 @@ fun SendScreen(
                         }
                     }
                 }
+                }
             }
         }
 
         // Sticky bottom gradient CTA bar when files selected
-        if (hasFiles) {
+        if (hasFiles && p2pState.role != P2PRole.SENDING && activeBeam == null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -753,24 +847,37 @@ fun SendScreen(
                     )
                     .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
-                GlowPrimaryButton(
-                    text = "Send encrypted file",
-                    icon = Icons.Rounded.Shield,
-                    enabled = canSend,
-                    loading = busy,
-                    onClick = {
-                        onRequestNotifications()
-                        viewModel.startSend(
-                            expiryPreset = expiryPreset,
-                            paddingLevel = paddingLevel,
-                            protectionMode = protectionMode,
-                            passphrase = passphrase,
-                            preGeneratedAccessCode = if (protectionMode == ProtectionMode.ACCESS_CODE) accessCode else null,
-                            note = note,
-                            wantDeleteLink = wantDeleteLink,
-                        )
-                    },
-                )
+                if (deliveryMode == SendDeliveryMode.DIRECT_P2P) {
+                    GlowPrimaryButton(
+                        text = stringResource(R.string.p2p_start_cta),
+                        icon = Icons.Rounded.SwapHoriz,
+                        enabled = hasFiles && !p2pState.isActive,
+                        loading = busy,
+                        onClick = {
+                            onRequestNotifications()
+                            viewModel.startP2PSend(note = note)
+                        },
+                    )
+                } else {
+                    GlowPrimaryButton(
+                        text = "Send encrypted file",
+                        icon = Icons.Rounded.Shield,
+                        enabled = canSend,
+                        loading = busy,
+                        onClick = {
+                            onRequestNotifications()
+                            viewModel.startSend(
+                                expiryPreset = expiryPreset,
+                                paddingLevel = paddingLevel,
+                                protectionMode = protectionMode,
+                                passphrase = passphrase,
+                                preGeneratedAccessCode = if (protectionMode == ProtectionMode.ACCESS_CODE) accessCode else null,
+                                note = note,
+                                wantDeleteLink = wantDeleteLink,
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -801,6 +908,171 @@ fun SendScreen(
             content = url,
             onDismiss = { qrPayload = null },
         )
+    }
+
+    beamDialogTarget?.let { target ->
+        val isNearby = target.inboxId in nearbyDevices
+        AlertDialog(
+            onDismissRequest = { beamDialogTarget = null },
+            containerColor = SealColors.BgRaised,
+            title = {
+                Text(
+                    text = stringResource(R.string.mesh_beam_dialog_title, target.displayName),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (target.requiresPin) {
+                        SealGlassTextField(
+                            value = beamPinDraft,
+                            onValueChange = { beamPinDraft = it },
+                            placeholder = stringResource(R.string.inbox_upload_pin_placeholder),
+                            tint = SealColors.Cyan,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background((if (isNearby) SealColors.Success else SealColors.Cyan).copy(alpha = 0.14f))
+                            .border(
+                                1.dp,
+                                (if (isNearby) SealColors.Success else SealColors.Cyan).copy(alpha = 0.38f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable {
+                                val pin = beamPinDraft
+                                beamDialogTarget = null
+                                onRequestNotifications()
+                                viewModel.startBeamToPairedTarget(
+                                    target = target,
+                                    note = note,
+                                    uploadPin = pin,
+                                )
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isNearby) Icons.Rounded.Wifi else Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = if (isNearby) SealColors.Success else SealColors.Cyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    if (isNearby) R.string.mesh_beam_now_lan else R.string.mesh_beam_now_knock,
+                                ),
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (isNearby) R.string.mesh_beam_now_lan_sub else R.string.mesh_beam_now_knock_sub,
+                                ),
+                                color = SealColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(1.dp, SealColors.Border, RoundedCornerShape(14.dp))
+                            .clickable {
+                                val pin = beamPinDraft
+                                beamDialogTarget = null
+                                onRequestNotifications()
+                                viewModel.sendStagedFilesToInbox(
+                                    target = target,
+                                    note = note,
+                                    uploadPin = pin,
+                                )
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudUpload,
+                            contentDescription = null,
+                            tint = SealColors.Accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.mesh_drop_in_inbox),
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = stringResource(R.string.mesh_drop_in_inbox_sub),
+                                color = SealColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { beamDialogTarget = null }) {
+                    Text(stringResource(R.string.action_cancel), color = SealColors.TextSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PairedTargetChip(
+    label: String,
+    isNearby: Boolean,
+    onClick: () -> Unit,
+) {
+    val tint = if (isNearby) SealColors.Success else SealColors.Cyan
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.34f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (isNearby) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(SealColors.Success),
+            )
+        }
+        Text(
+            text = label,
+            color = SealColors.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        if (isNearby) {
+            Text(
+                text = stringResource(R.string.mesh_nearby_badge),
+                color = SealColors.Success,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 

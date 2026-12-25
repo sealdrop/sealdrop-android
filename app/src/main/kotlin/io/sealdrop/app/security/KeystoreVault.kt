@@ -81,6 +81,7 @@ data class VaultState(
     val plusTokenOrigin: String? = null,
     val flagSecure: Boolean = true,
     val rememberRecentSends: Boolean = true,
+    val lanDiscoveryEnabled: Boolean = false,
     val drops: List<VaultDropEntry> = emptyList(),
     val recentSends: List<VaultSendRecord> = emptyList(),
     val personalInboxes: List<VaultInboxEntry> = emptyList(),
@@ -293,6 +294,10 @@ class KeystoreVault(
 
     fun updateFlagSecure(enabled: Boolean) = synchronized(lock) {
         save(_state.value.copy(flagSecure = enabled))
+    }
+
+    fun setLanDiscoveryEnabled(enabled: Boolean) = synchronized(lock) {
+        save(_state.value.copy(lanDiscoveryEnabled = enabled))
     }
 
     fun addOrUpdateInbox(entry: VaultInboxEntry) = synchronized(lock) {
