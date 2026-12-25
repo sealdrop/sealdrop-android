@@ -1,0 +1,297 @@
+{
+  "repo": {
+    "name": {
+      "en-US": "SealDrop Official F-Droid Repo"
+    },
+    "description": {
+      "en-US": "Official signed Android releases of SealDrop — zero-knowledge encrypted file sharing and post-quantum X-Wing receive drops."
+    },
+    "icon": {
+      "en-US": {
+        "name": "/icons/icon.png",
+        "sha256": "c8ef3bf674c82f2a443027cb8aff4fdbc87d696d0bbc78095f60bee74b88b23c",
+        "size": 151832
+      }
+    },
+    "address": "https://sealdrop.github.io/sealdrop-android/fdroid/repo",
+    "timestamp": 1798220267000,
+    "categories": {
+      "File Encryption & Vault": {
+        "name": {
+          "en-US": "File Encryption & Vault"
+        }
+      },
+      "File Transfer": {
+        "name": {
+          "en-US": "File Transfer"
+        }
+      }
+    }
+  },
+  "packages": {
+    "io.sealdrop.app": {
+      "metadata": {
+        "added": 1798220261000,
+        "categories": [
+          "File Encryption & Vault",
+          "File Transfer"
+        ],
+        "changelog": "https://github.com/sealdrop/sealdrop-android/blob/HEAD/CHANGELOG.md",
+        "issueTracker": "https://github.com/sealdrop/sealdrop-android/issues",
+        "lastUpdated": 1798220262000,
+        "license": "MIT",
+        "sourceCode": "https://github.com/sealdrop/sealdrop-android",
+        "webSite": "https://sealdrop.io/apps",
+        "featureGraphic": {
+          "en-US": {
+            "name": "/io.sealdrop.app/en-US/featureGraphic_G3Zq6hiV2Z81ZC_NGkHN-g_-ix1Qkr4HxjL_3svY044=.png",
+            "sha256": "1b766aea1895d99f35642fcd1a41cdfa0ffe8b1d5092be07c632ffdecbd8d38e",
+            "size": 394215
+          }
+        },
+        "screenshots": {
+          "phone": {
+            "en-US": [
+              {
+                "name": "/io.sealdrop.app/en-US/phoneScreenshots/1.png",
+                "sha256": "cc467e67412f3d4eb939b983a8e54660f52455416240bd9319367bebdca9d27f",
+                "size": 467593
+              },
+              {
+                "name": "/io.sealdrop.app/en-US/phoneScreenshots/2.png",
+                "sha256": "63476160fcdeab346951475902c0cedf19f3a8882ebec6037d15a62bb3feed1e",
+                "size": 310887
+              },
+              {
+                "name": "/io.sealdrop.app/en-US/phoneScreenshots/3.png",
+                "sha256": "b9ee0649de878c0961db026ca3f00610a5e4a1d48115c44837860230f9959465",
+                "size": 566808
+              },
+              {
+                "name": "/io.sealdrop.app/en-US/phoneScreenshots/4.png",
+                "sha256": "118c54e7b2e408101ccb9bf311a5842f41cb196a565170c36c5dc397d5e4e3e9",
+                "size": 577456
+              },
+              {
+                "name": "/io.sealdrop.app/en-US/phoneScreenshots/5.png",
+                "sha256": "176b7e99047ed33c5a7ae6cf816391f467d0585149da0837c2d99bb1d1605f0b",
+                "size": 431659
+              }
+            ]
+          }
+        },
+        "authorEmail": "support@sealdrop.io",
+        "authorName": "Voislav Vasiljevski",
+        "authorWebSite": "https://sealdrop.io",
+        "name": {
+          "cs-CZ": "SealDrop",
+          "en-US": "SealDrop",
+          "mk-MK": "SealDrop"
+        },
+        "summary": {
+          "cs-CZ": "Zero-knowledge šifrované sdílení souborů a postkvantové schránky",
+          "en-US": "Zero-knowledge encrypted file sharing and post-quantum receive drops",
+          "mk-MK": "Zero-knowledge шифрирано споделување датотеки и пост-квантни сандачиња"
+        },
+        "description": {
+          "cs-CZ": "SealDrop je Android klient zaměřený na soukromí pro zero-knowledge, end-to-end šifrované dočasné sdílení souborů a tajných poznámek bez nutnosti zakládat účet.\n\nVeškeré šifrování a dešifrování probíhá lokálně na vašem zařízení. Server ukládá pouze šifrovaná data.\n\nHlavní funkce:\n- Odesílání souborů a tajných poznámek přes výběr souborů nebo systémové sdílení Androidu\n- Proudové šifrování AES-256-GCM (stream-v1, 10 MiB bloky) na pozadí s ukazatelem průběhu a možností zrušení\n- Volitelné zarovnání velikosti (standard, enhanced, maximum), ochrana heslem nebo přístupovým kódem, doba expirace, odkaz pro odvolání/smazání, QR kódy a 10minutové přenosové kódy\n- Postkvantové přijímací schránky X-Wing (ML-KEM-768 + X25519) s hardwarovým úložištěm Android Keystore, doručenou schránkou (xwing-v1 i starší p256-v1) a nahráváním do externích /r/ odkazů\n- Vestavěný offline skener QR kódů (CameraX + ZXing) a ověření řetězového SHA-256 před uložením do Stažených souborů\n- Volitelná ochrana proti snímkům obrazovky (FLAG_SECURE), rychlé smazání trezoru a lokalizace EN/CS/MK\n\nPostaveno ze 100 % svobodných a open-source závislostí — bez Google Play Services, bez Firebase, bez analytiky a bez sledování.\n\nPoznámka k síti: SealDrop ve výchozím nastavení používá službu sealdrop.io (s ochranou Cloudflare Turnstile při nahrávání). V Nastavení lze zadat vlastní server.\n",
+          "en-US": "SealDrop is a privacy-first Android client for zero-knowledge, end-to-end encrypted temporary file sharing and secret notes — no account required.\n\nAll encryption and decryption happen locally on your device before anything leaves it. Servers only ever store ciphertext and opaque metadata.\n\nKey features:\n- Send files and secret notes directly from the file picker or Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)\n- Streaming AES-256-GCM (stream-v1, 10 MiB chunks) upload inside a Foreground Service with live progress and cancellation\n- Optional size padding (standard, enhanced, or maximum), passphrase or access code protection, expiry options, revoke/delete links, QR codes, and 10-minute device handoff codes\n- Post-quantum X-Wing (ML-KEM-768 + X25519) Receive Drops with hardware-backed Android Keystore Vault, Owner Inbox decryption (xwing-v1 and legacy p256-v1), and uploads into external /r/ drop links\n- Built-in offline QR code scanner (CameraX + ZXing) and chained SHA-256 integrity verification before saving files to Downloads\n- Optional FLAG_SECURE screenshot blocking, one-tap vault wipe, and English, Czech, and Macedonian localization\n\nBuilt with 100% free and open-source dependencies — no Google Play Services, no Firebase, no analytics, and no trackers.\n\nNetwork note: SealDrop defaults to the hosted sealdrop.io service (which uses Cloudflare Turnstile anti-abuse verification on uploads). You can configure a custom self-hosted server URL in Settings.\n",
+          "mk-MK": "SealDrop е Android клиент фокусиран на приватноста за zero-knowledge, end-to-end шифрирано привремено споделување датотеки и тајни белешки без потреба од профил.\n\nЦелото шифрирање и дешифрирање се извршува локално на вашиот уред. Серверот чува само шифрирани податоци.\n\nГлавни можности:\n- Испраќање датотеки и тајни белешки преку избирач на датотеки или системско споделување на Android\n- Проточно шифрирање AES-256-GCM (stream-v1, блокови од 10 MiB) во сервис во преднина со напредок и откажување\n- Изборно порамнување на големина (standard, enhanced, maximum), заштита со лозинка или код, рок на истекување, врска за отповикување/бришење, QR кодови и 10-минутни кодови за пренос\n- Пост-квантни сандачиња за прием X-Wing (ML-KEM-768 + X25519) со хардверски заштитен Android Keystore, сандаче за примени датотеки (xwing-v1 и постар p256-v1) и прикачување во надворешни /r/ врски\n- Вграден офлајн скенер за QR кодови (CameraX + ZXing) и проверка на врзан SHA-256 пред зачувување во Преземања\n- Изборна заштита од сликање на екранот (FLAG_SECURE), бришење на трезорот со еден допир и локализација на EN/CS/MK\n\nИзградено од 100 % слободни и open-source зависности — без Google Play Services, без Firebase, без аналитика и без следење.\n\nЗабелешка за мрежа: Стандардно се користи сервисот sealdrop.io (со Cloudflare Turnstile заштита при прикачување). Во Поставки може да се постави сопствен сервер.\n"
+        },
+        "icon": {
+          "en-US": {
+            "name": "/io.sealdrop.app/en-US/icon_hzC1B5TPnbknRgjOyzUe6x7zs1fcSDIskg7A4-GHrd8=.png",
+            "sha256": "8730b50794cf9db9274608cecb351eeb1ef3b357dc48322c920ec0e3e187addf",
+            "size": 112969
+          }
+        },
+        "preferredSigner": "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582"
+      },
+      "versions": {
+        "017b80f4573eb64ce493aa3657e6c18e8a725e20669844e32faa1b51d72f91f0": {
+          "added": 1798220262000,
+          "file": {
+            "name": "/sealdrop-android-v0.2.6.apk",
+            "sha256": "017b80f4573eb64ce493aa3657e6c18e8a725e20669844e32faa1b51d72f91f0",
+            "size": 5564938
+          },
+          "manifest": {
+            "nativecode": [
+              "arm64-v8a",
+              "armeabi-v7a",
+              "x86",
+              "x86_64"
+            ],
+            "versionName": "0.2.6",
+            "versionCode": 9,
+            "usesSdk": {
+              "minSdkVersion": 26,
+              "targetSdkVersion": 35
+            },
+            "signer": {
+              "sha256": [
+                "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.INTERNET"
+              },
+              {
+                "name": "android.permission.ACCESS_NETWORK_STATE"
+              },
+              {
+                "name": "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+              },
+              {
+                "name": "android.permission.CAMERA"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "android.permission.WAKE_LOCK"
+              },
+              {
+                "name": "android.permission.RECEIVE_BOOT_COMPLETED"
+              },
+              {
+                "name": "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+              }
+            ]
+          },
+          "antiFeatures": {
+            "NonFreeNet": {
+              "en-US": "Defaults to the hosted sealdrop.io service (including Cloudflare Turnstile anti-abuse verification for uploads), though a custom server URL can be configured in Settings."
+            }
+          }
+        },
+        "aadbc9a4a6089cf3c20e45e2439f60e7c5ce504f2c65e5d9a17714198e4d96b4": {
+          "added": 1798220261000,
+          "file": {
+            "name": "/sealdrop-android-v0.2.5.apk",
+            "sha256": "aadbc9a4a6089cf3c20e45e2439f60e7c5ce504f2c65e5d9a17714198e4d96b4",
+            "size": 5543206
+          },
+          "manifest": {
+            "nativecode": [
+              "arm64-v8a",
+              "armeabi-v7a",
+              "x86",
+              "x86_64"
+            ],
+            "versionName": "0.2.5",
+            "versionCode": 8,
+            "usesSdk": {
+              "minSdkVersion": 26,
+              "targetSdkVersion": 35
+            },
+            "signer": {
+              "sha256": [
+                "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.INTERNET"
+              },
+              {
+                "name": "android.permission.ACCESS_NETWORK_STATE"
+              },
+              {
+                "name": "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+              },
+              {
+                "name": "android.permission.CAMERA"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "android.permission.WAKE_LOCK"
+              },
+              {
+                "name": "android.permission.RECEIVE_BOOT_COMPLETED"
+              },
+              {
+                "name": "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+              }
+            ]
+          },
+          "antiFeatures": {
+            "NonFreeNet": {
+              "en-US": "Defaults to the hosted sealdrop.io service (including Cloudflare Turnstile anti-abuse verification for uploads), though a custom server URL can be configured in Settings."
+            }
+          }
+        },
+        "e7899398ee44fb9a88ea8ae0553aaf981c1bdb24a579e7653beaeaca15e831da": {
+          "added": 1798220261000,
+          "file": {
+            "name": "/sealdrop-android-v0.2.4.apk",
+            "sha256": "e7899398ee44fb9a88ea8ae0553aaf981c1bdb24a579e7653beaeaca15e831da",
+            "size": 5268019
+          },
+          "manifest": {
+            "nativecode": [
+              "arm64-v8a",
+              "armeabi-v7a",
+              "x86",
+              "x86_64"
+            ],
+            "versionName": "0.2.4",
+            "versionCode": 7,
+            "usesSdk": {
+              "minSdkVersion": 26,
+              "targetSdkVersion": 35
+            },
+            "signer": {
+              "sha256": [
+                "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.INTERNET"
+              },
+              {
+                "name": "android.permission.CAMERA"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+              },
+              {
+                "name": "android.permission.ACCESS_NETWORK_STATE"
+              }
+            ]
+          },
+          "antiFeatures": {
+            "NonFreeNet": {
+              "en-US": "Defaults to the hosted sealdrop.io service (including Cloudflare Turnstile anti-abuse verification for uploads), though a custom server URL can be configured in Settings."
+            }
+          }
+        }
+      }
+    }
+  }
+}

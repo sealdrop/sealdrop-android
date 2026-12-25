@@ -1,0 +1,41 @@
+{
+  "/etc/issue.net": "Ubuntu 26.04.1 LTS",
+  "antiFeatures": {
+    "NonFreeNet": {
+      "apps": [
+        "io.sealdrop.app"
+      ]
+    }
+  },
+  "apksigner": "/usr/local/lib/android/sdk/build-tools/36.0.0/apksigner",
+  "archivePolicy0": [],
+  "commandLine": [
+    "/opt/hostedtoolcache/Python/3.12.16/x64/bin/fdroid update",
+    "--pretty"
+  ],
+  "disabled": [],
+  "endTimestamp": 1798220270950,
+  "failedBuilds": {},
+  "jarsigner": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64/bin/jarsigner",
+  "keytool": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64/bin/keytool",
+  "needsUpdate": [
+    "io.sealdrop.app"
+  ],
+  "noPackages": [
+    "io.sealdrop.app"
+  ],
+  "noUpdateCheck": [
+    "io.sealdrop.app"
+  ],
+  "stages": {
+    "delete_disabled_builds": 1798220260449,
+    "index.make repo": 1798220267971,
+    "prepare_apps repo": 1798220262077,
+    "process_apks": 1798220260449,
+    "read_added_date_from_all_apks": 1798220262076,
+    "remove_apks": 1798220262076,
+    "scan_repo_files": 1798220262075
+  },
+  "startTimestamp": 1798220260000,
+  "subcommand": "update"
+}

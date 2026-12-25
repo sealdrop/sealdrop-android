@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<fdroid>
+	<repo icon="icon.png" name="SealDrop Official F-Droid Repo" pubkey="308205253082030da0030201020208267176782c85405f300d06092a864886f70d01010c05003040310b300906035504061302435a3111300f060355040a13085365616c44726f70311e301c060355040313155365616c44726f7020462d44726f6964205265706f3020170d3236313232343131333333385a180f32303534303531313131333333385a3040310b300906035504061302435a3111300f060355040a13085365616c44726f70311e301c060355040313155365616c44726f7020462d44726f6964205265706f30820222300d06092a864886f70d01010105000382020f003082020a0282020100a97d81d9aa49c233b6beb6c518957986b85fa5d991602d92e08a2aa17a21247915abf75d0c33a77e75cf6505f51c9836bb2d84f62711e271fa4de6eee075fbd16f855b2a1fc25e1c80a4187abfe41bce8a1f2414b9978d8ffd0f3bd4b590398adfc26eb4c6c76a7b5cdd2469598f92cfb05e4f2c89f7fe0e011891a6aceec2b3f83866af02f351106b1a4bae2494d733bb5246ed8dbba8aa5b344c4b05096cbc152177235916af309dc7c0354bd6317ec6432bc308c1fd42659e211f02373d96cefb5256230ecd5ee3a9e1132477ccca688a1007458a5bac0c8b98b5e6d7cbc9e1ae7ba52f7ed224d66487d5b47d6c0fc8a77e8bd7b294ecffcd49d9b497bf92640bfa2add41390211343dc5af828fde6b66178f3bfea9125c502e4e1cadb393c87a26f49524142abde00bb8348e92f8e209e5967321810bb84ee19596f444ae3502c75227af0331e391419e5e610996b79bcac8f68816554fb1589130ba2da8b6ff7804422c47d97d13d9d9255e81ceeacdabcec96d2585a1556a8db67248d281fcb72f3e04b701d9591b86d20830e837f9befdfa26f9cd18843cbc762ff7f68c3999e55085602a032178321db517a4ba65c8c58ca384870423e05889663771e751e4307dd8d17b2a0390fb04f7cdf76d4719684bac61d71b2b0b44d34fa1008fefcf43dadc291c73f76cb49016d96c4641bedab437c6ad456937c82f5db0170203010001a321301f301d0603551d0e04160414585d4b446e9a71cd14402ded9b6433b73d7b297d300d06092a864886f70d01010c05000382020100212794216f78d8d5e6422d1099dc85acaf20e7befbf07b8f284141415564bc32a3152ab35e7ea775f2e53c6896bab23214aa96fda9ab4682dae88c2d6ca2c501368bf50ca90d21f2a3d139c61f4146f78da87b90ee0d8e4ce19899dc1a135ef762298b2189309ef3c05a742602c3b9ebe57322daa33ec452ade2714735b6b4d1aa2f1c63802bf08e41a915e08ff831661ddc5d1344511c21c44e93fd701667d70082e96f1427491ce75a66e8a21c247dec7c28637e8885323a29b367654d3f59fc3f3d45780d34b44f4923534262272ce2b67f00ae48684e4674bab827f99497f61d3e02f12848e3621512b82f3a460a5973b6a00ee0333eb1eb22f31f1b24799dae1d65aac81e5cfe3cf654a05121c68ff94ac0b926bd794643ab47d6f3e5cbbe5156da39ea3615edd339752959e4b13e97b5c5271fca64d7e994d26cb971a3ebf49cd1906a5f708806c7393baa6cb2f71b9f250f63c3f3caa5d9fc70582c6a4ad204122a91b61e99be0ad0cca204e6b6c279d740f0ac140d01d171fd63d64b57cebfd5f3cc38bc5bbcd8cb2675d347d33a239baff5487b45568dfdfe474461527d21a7f0af4f83b45ff04645d4bf8e4ef51a091e35d14698732f9d7acc4abe782d4a3b279185e3e6ba6e1b0a41a0461dde4258ea2f96ef897c87f04152bde699491d98b7cf81e32dc03c4589801728caca0cd51f18f4ff8c36d5cc86d075fe" timestamp="1798220267" url="https://sealdrop.github.io/sealdrop-android/fdroid/repo" version="20002">
+		<description>Official signed Android releases of SealDrop — zero-knowledge encrypted file sharing and post-quantum X-Wing receive drops.</description>
+	</repo>
+	<application id="io.sealdrop.app">
+		<id>io.sealdrop.app</id>
+		<added>2026-12-25</added>
+		<lastupdated>2026-12-25</lastupdated>
+		<name>SealDrop</name>
+		<summary>Zero-knowledge encrypted file sharing and post-quantum receive drops</summary>
+		<desc>SealDrop is a privacy-first Android client for zero-knowledge, end-to-end encrypted temporary file sharing and secret notes — no account required.
+
+All encryption and decryption happen locally on your device before anything leaves it. Servers only ever store ciphertext and opaque metadata.
+
+Key features:
+- Send files and secret notes directly from the file picker or Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)
+- Streaming AES-256-GCM (stream-v1, 10 MiB chunks) upload inside a Foreground Service with live progress and cancellation
+- Optional size padding (standard, enhanced, or maximum), passphrase or access code protection, expiry options, revoke/delete links, QR codes, and 10-minute device handoff codes
+- Post-quantum X-Wing (ML-KEM-768 + X25519) Receive Drops with hardware-backed Android Keystore Vault, Owner Inbox decryption (xwing-v1 and legacy p256-v1), and uploads into external /r/ drop links
+- Built-in offline QR code scanner (CameraX + ZXing) and chained SHA-256 integrity verification before saving files to Downloads
+- Optional FLAG_SECURE screenshot blocking, one-tap vault wipe, and English, Czech, and Macedonian localization
+
+Built with 100% free and open-source dependencies — no Google Play Services, no Firebase, no analytics, and no trackers.
+
+Network note: SealDrop defaults to the hosted sealdrop.io service (which uses Cloudflare Turnstile anti-abuse verification on uploads). You can configure a custom self-hosted server URL in Settings.
+</desc>
+		<license>MIT</license>
+		<categories>File Encryption &amp; Vault,File Transfer</categories>
+		<category>File Encryption &amp; Vault</category>
+		<web>https://sealdrop.io/apps</web>
+		<source>https://github.com/sealdrop/sealdrop-android</source>
+		<tracker>https://github.com/sealdrop/sealdrop-android/issues</tracker>
+		<changelog>https://github.com/sealdrop/sealdrop-android/blob/HEAD/CHANGELOG.md</changelog>
+		<author>Voislav Vasiljevski</author>
+		<email>support@sealdrop.io</email>
+		<marketversion></marketversion>
+		<marketvercode>9</marketvercode>
+		<antifeatures>NonFreeNet</antifeatures>
+		<package>
+			<version>0.2.6</version>
+			<versioncode>9</versioncode>
+			<apkname>sealdrop-android-v0.2.6.apk</apkname>
+			<hash type="sha256">017b80f4573eb64ce493aa3657e6c18e8a725e20669844e32faa1b51d72f91f0</hash>
+			<size>5564938</size>
+			<sdkver>26</sdkver>
+			<targetSdkVersion>35</targetSdkVersion>
+			<added>2026-12-25</added>
+			<sig>04fabb556c4edf6ce03489c5094cb780</sig>
+			<permissions>ACCESS_NETWORK_STATE,CAMERA,CHANGE_WIFI_MULTICAST_STATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_DATA_SYNC,INTERNET,POST_NOTIFICATIONS,RECEIVE_BOOT_COMPLETED,WAKE_LOCK,io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION</permissions>
+			<nativecode>arm64-v8a,armeabi-v7a,x86,x86_64</nativecode>
+		</package>
+		<package>
+			<version>0.2.5</version>
+			<versioncode>8</versioncode>
+			<apkname>sealdrop-android-v0.2.5.apk</apkname>
+			<hash type="sha256">aadbc9a4a6089cf3c20e45e2439f60e7c5ce504f2c65e5d9a17714198e4d96b4</hash>
+			<size>5543206</size>
+			<sdkver>26</sdkver>
+			<targetSdkVersion>35</targetSdkVersion>
+			<added>2026-12-25</added>
+			<sig>04fabb556c4edf6ce03489c5094cb780</sig>
+			<permissions>ACCESS_NETWORK_STATE,CAMERA,CHANGE_WIFI_MULTICAST_STATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_DATA_SYNC,INTERNET,POST_NOTIFICATIONS,RECEIVE_BOOT_COMPLETED,WAKE_LOCK,io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION</permissions>
+			<nativecode>arm64-v8a,armeabi-v7a,x86,x86_64</nativecode>
+		</package>
+		<package>
+			<version>0.2.4</version>
+			<versioncode>7</versioncode>
+			<apkname>sealdrop-android-v0.2.4.apk</apkname>
+			<hash type="sha256">e7899398ee44fb9a88ea8ae0553aaf981c1bdb24a579e7653beaeaca15e831da</hash>
+			<size>5268019</size>
+			<sdkver>26</sdkver>
+			<targetSdkVersion>35</targetSdkVersion>
+			<added>2026-12-25</added>
+			<sig>04fabb556c4edf6ce03489c5094cb780</sig>
+			<permissions>ACCESS_NETWORK_STATE,CAMERA,FOREGROUND_SERVICE,FOREGROUND_SERVICE_DATA_SYNC,INTERNET,POST_NOTIFICATIONS,io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION</permissions>
+			<nativecode>arm64-v8a,armeabi-v7a,x86,x86_64</nativecode>
+		</package>
+	</application>
+</fdroid>

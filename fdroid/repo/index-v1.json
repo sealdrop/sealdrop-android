@@ -1,0 +1,242 @@
+{
+  "repo": {
+    "timestamp": 1798220267000,
+    "version": 20002,
+    "name": "SealDrop Official F-Droid Repo",
+    "icon": "icon.png",
+    "address": "https://sealdrop.github.io/sealdrop-android/fdroid/repo",
+    "description": "Official signed Android releases of SealDrop \u2014 zero-knowledge encrypted file sharing and post-quantum X-Wing receive drops."
+  },
+  "requests": {
+    "install": [],
+    "uninstall": []
+  },
+  "apps": [
+    {
+      "antiFeatures": [
+        "NonFreeNet"
+      ],
+      "authorEmail": "support@sealdrop.io",
+      "authorName": "Voislav Vasiljevski",
+      "authorWebSite": "https://sealdrop.io",
+      "categories": [
+        "File Encryption & Vault",
+        "File Transfer"
+      ],
+      "changelog": "https://github.com/sealdrop/sealdrop-android/blob/HEAD/CHANGELOG.md",
+      "suggestedVersionCode": "9",
+      "issueTracker": "https://github.com/sealdrop/sealdrop-android/issues",
+      "license": "MIT",
+      "sourceCode": "https://github.com/sealdrop/sealdrop-android",
+      "webSite": "https://sealdrop.io/apps",
+      "added": 1798220261000,
+      "packageName": "io.sealdrop.app",
+      "lastUpdated": 1798220262000,
+      "localized": {
+        "cs-CZ": {
+          "description": "SealDrop je Android klient zam\u011b\u0159en\u00fd na soukrom\u00ed pro zero-knowledge, end-to-end \u0161ifrovan\u00e9 do\u010dasn\u00e9 sd\u00edlen\u00ed soubor\u016f a tajn\u00fdch pozn\u00e1mek bez nutnosti zakl\u00e1dat \u00fa\u010det.\n\nVe\u0161ker\u00e9 \u0161ifrov\u00e1n\u00ed a de\u0161ifrov\u00e1n\u00ed prob\u00edh\u00e1 lok\u00e1ln\u011b na va\u0161em za\u0159\u00edzen\u00ed. Server ukl\u00e1d\u00e1 pouze \u0161ifrovan\u00e1 data.\n\nHlavn\u00ed funkce:\n- Odes\u00edl\u00e1n\u00ed soubor\u016f a tajn\u00fdch pozn\u00e1mek p\u0159es v\u00fdb\u011br soubor\u016f nebo syst\u00e9mov\u00e9 sd\u00edlen\u00ed Androidu\n- Proudov\u00e9 \u0161ifrov\u00e1n\u00ed AES-256-GCM (stream-v1, 10 MiB bloky) na pozad\u00ed s ukazatelem pr\u016fb\u011bhu a mo\u017enost\u00ed zru\u0161en\u00ed\n- Voliteln\u00e9 zarovn\u00e1n\u00ed velikosti (standard, enhanced, maximum), ochrana heslem nebo p\u0159\u00edstupov\u00fdm k\u00f3dem, doba expirace, odkaz pro odvol\u00e1n\u00ed/smaz\u00e1n\u00ed, QR k\u00f3dy a 10minutov\u00e9 p\u0159enosov\u00e9 k\u00f3dy\n- Postkvantov\u00e9 p\u0159ij\u00edmac\u00ed schr\u00e1nky X-Wing (ML-KEM-768 + X25519) s hardwarov\u00fdm \u00falo\u017ei\u0161t\u011bm Android Keystore, doru\u010denou schr\u00e1nkou (xwing-v1 i star\u0161\u00ed p256-v1) a nahr\u00e1v\u00e1n\u00edm do extern\u00edch /r/ odkaz\u016f\n- Vestav\u011bn\u00fd offline skener QR k\u00f3d\u016f (CameraX + ZXing) a ov\u011b\u0159en\u00ed \u0159et\u011bzov\u00e9ho SHA-256 p\u0159ed ulo\u017een\u00edm do Sta\u017een\u00fdch soubor\u016f\n- Voliteln\u00e1 ochrana proti sn\u00edmk\u016fm obrazovky (FLAG_SECURE), rychl\u00e9 smaz\u00e1n\u00ed trezoru a lokalizace EN/CS/MK\n\nPostaveno ze 100 % svobodn\u00fdch a open-source z\u00e1vislost\u00ed \u2014 bez Google Play Services, bez Firebase, bez analytiky a bez sledov\u00e1n\u00ed.\n\nPozn\u00e1mka k s\u00edti: SealDrop ve v\u00fdchoz\u00edm nastaven\u00ed pou\u017e\u00edv\u00e1 slu\u017ebu sealdrop.io (s ochranou Cloudflare Turnstile p\u0159i nahr\u00e1v\u00e1n\u00ed). V Nastaven\u00ed lze zadat vlastn\u00ed server.\n",
+          "name": "SealDrop",
+          "summary": "Zero-knowledge \u0161ifrovan\u00e9 sd\u00edlen\u00ed soubor\u016f a postkvantov\u00e9 schr\u00e1nky"
+        },
+        "en-US": {
+          "description": "SealDrop is a privacy-first Android client for zero-knowledge, end-to-end encrypted temporary file sharing and secret notes \u2014 no account required.\n\nAll encryption and decryption happen locally on your device before anything leaves it. Servers only ever store ciphertext and opaque metadata.\n\nKey features:\n- Send files and secret notes directly from the file picker or Android Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE)\n- Streaming AES-256-GCM (stream-v1, 10 MiB chunks) upload inside a Foreground Service with live progress and cancellation\n- Optional size padding (standard, enhanced, or maximum), passphrase or access code protection, expiry options, revoke/delete links, QR codes, and 10-minute device handoff codes\n- Post-quantum X-Wing (ML-KEM-768 + X25519) Receive Drops with hardware-backed Android Keystore Vault, Owner Inbox decryption (xwing-v1 and legacy p256-v1), and uploads into external /r/ drop links\n- Built-in offline QR code scanner (CameraX + ZXing) and chained SHA-256 integrity verification before saving files to Downloads\n- Optional FLAG_SECURE screenshot blocking, one-tap vault wipe, and English, Czech, and Macedonian localization\n\nBuilt with 100% free and open-source dependencies \u2014 no Google Play Services, no Firebase, no analytics, and no trackers.\n\nNetwork note: SealDrop defaults to the hosted sealdrop.io service (which uses Cloudflare Turnstile anti-abuse verification on uploads). You can configure a custom self-hosted server URL in Settings.\n",
+          "featureGraphic": "featureGraphic_G3Zq6hiV2Z81ZC_NGkHN-g_-ix1Qkr4HxjL_3svY044=.png",
+          "icon": "icon_hzC1B5TPnbknRgjOyzUe6x7zs1fcSDIskg7A4-GHrd8=.png",
+          "name": "SealDrop",
+          "phoneScreenshots": [
+            "1.png",
+            "2.png",
+            "3.png",
+            "4.png",
+            "5.png"
+          ],
+          "summary": "Zero-knowledge encrypted file sharing and post-quantum receive drops",
+          "whatsNew": "- Fix Direct P2P low-water deadlock, post-ack download race, and Turnstile cancellation freeze.\n- Fix BeamProgressCard/DeviceLink modal states, cross-origin knock routing, and stale knock expiration.\n- Add sealdrop:// deep-link intent filter, incoming Wi-Fi LAN progress banner, LAN reconnect/re-advertise fixes, BackHandler, and inbox notification prompts.\n"
+        },
+        "mk-MK": {
+          "description": "SealDrop \u0435 Android \u043a\u043b\u0438\u0435\u043d\u0442 \u0444\u043e\u043a\u0443\u0441\u0438\u0440\u0430\u043d \u043d\u0430 \u043f\u0440\u0438\u0432\u0430\u0442\u043d\u043e\u0441\u0442\u0430 \u0437\u0430 zero-knowledge, end-to-end \u0448\u0438\u0444\u0440\u0438\u0440\u0430\u043d\u043e \u043f\u0440\u0438\u0432\u0440\u0435\u043c\u0435\u043d\u043e \u0441\u043f\u043e\u0434\u0435\u043b\u0443\u0432\u0430\u045a\u0435 \u0434\u0430\u0442\u043e\u0442\u0435\u043a\u0438 \u0438 \u0442\u0430\u0458\u043d\u0438 \u0431\u0435\u043b\u0435\u0448\u043a\u0438 \u0431\u0435\u0437 \u043f\u043e\u0442\u0440\u0435\u0431\u0430 \u043e\u0434 \u043f\u0440\u043e\u0444\u0438\u043b.\n\n\u0426\u0435\u043b\u043e\u0442\u043e \u0448\u0438\u0444\u0440\u0438\u0440\u0430\u045a\u0435 \u0438 \u0434\u0435\u0448\u0438\u0444\u0440\u0438\u0440\u0430\u045a\u0435 \u0441\u0435 \u0438\u0437\u0432\u0440\u0448\u0443\u0432\u0430 \u043b\u043e\u043a\u0430\u043b\u043d\u043e \u043d\u0430 \u0432\u0430\u0448\u0438\u043e\u0442 \u0443\u0440\u0435\u0434. \u0421\u0435\u0440\u0432\u0435\u0440\u043e\u0442 \u0447\u0443\u0432\u0430 \u0441\u0430\u043c\u043e \u0448\u0438\u0444\u0440\u0438\u0440\u0430\u043d\u0438 \u043f\u043e\u0434\u0430\u0442\u043e\u0446\u0438.\n\n\u0413\u043b\u0430\u0432\u043d\u0438 \u043c\u043e\u0436\u043d\u043e\u0441\u0442\u0438:\n- \u0418\u0441\u043f\u0440\u0430\u045c\u0430\u045a\u0435 \u0434\u0430\u0442\u043e\u0442\u0435\u043a\u0438 \u0438 \u0442\u0430\u0458\u043d\u0438 \u0431\u0435\u043b\u0435\u0448\u043a\u0438 \u043f\u0440\u0435\u043a\u0443 \u0438\u0437\u0431\u0438\u0440\u0430\u0447 \u043d\u0430 \u0434\u0430\u0442\u043e\u0442\u0435\u043a\u0438 \u0438\u043b\u0438 \u0441\u0438\u0441\u0442\u0435\u043c\u0441\u043a\u043e \u0441\u043f\u043e\u0434\u0435\u043b\u0443\u0432\u0430\u045a\u0435 \u043d\u0430 Android\n- \u041f\u0440\u043e\u0442\u043e\u0447\u043d\u043e \u0448\u0438\u0444\u0440\u0438\u0440\u0430\u045a\u0435 AES-256-GCM (stream-v1, \u0431\u043b\u043e\u043a\u043e\u0432\u0438 \u043e\u0434 10 MiB) \u0432\u043e \u0441\u0435\u0440\u0432\u0438\u0441 \u0432\u043e \u043f\u0440\u0435\u0434\u043d\u0438\u043d\u0430 \u0441\u043e \u043d\u0430\u043f\u0440\u0435\u0434\u043e\u043a \u0438 \u043e\u0442\u043a\u0430\u0436\u0443\u0432\u0430\u045a\u0435\n- \u0418\u0437\u0431\u043e\u0440\u043d\u043e \u043f\u043e\u0440\u0430\u043c\u043d\u0443\u0432\u0430\u045a\u0435 \u043d\u0430 \u0433\u043e\u043b\u0435\u043c\u0438\u043d\u0430 (standard, enhanced, maximum), \u0437\u0430\u0448\u0442\u0438\u0442\u0430 \u0441\u043e \u043b\u043e\u0437\u0438\u043d\u043a\u0430 \u0438\u043b\u0438 \u043a\u043e\u0434, \u0440\u043e\u043a \u043d\u0430 \u0438\u0441\u0442\u0435\u043a\u0443\u0432\u0430\u045a\u0435, \u0432\u0440\u0441\u043a\u0430 \u0437\u0430 \u043e\u0442\u043f\u043e\u0432\u0438\u043a\u0443\u0432\u0430\u045a\u0435/\u0431\u0440\u0438\u0448\u0435\u045a\u0435, QR \u043a\u043e\u0434\u043e\u0432\u0438 \u0438 10-\u043c\u0438\u043d\u0443\u0442\u043d\u0438 \u043a\u043e\u0434\u043e\u0432\u0438 \u0437\u0430 \u043f\u0440\u0435\u043d\u043e\u0441\n- \u041f\u043e\u0441\u0442-\u043a\u0432\u0430\u043d\u0442\u043d\u0438 \u0441\u0430\u043d\u0434\u0430\u0447\u0438\u045a\u0430 \u0437\u0430 \u043f\u0440\u0438\u0435\u043c X-Wing (ML-KEM-768 + X25519) \u0441\u043e \u0445\u0430\u0440\u0434\u0432\u0435\u0440\u0441\u043a\u0438 \u0437\u0430\u0448\u0442\u0438\u0442\u0435\u043d Android Keystore, \u0441\u0430\u043d\u0434\u0430\u0447\u0435 \u0437\u0430 \u043f\u0440\u0438\u043c\u0435\u043d\u0438 \u0434\u0430\u0442\u043e\u0442\u0435\u043a\u0438 (xwing-v1 \u0438 \u043f\u043e\u0441\u0442\u0430\u0440 p256-v1) \u0438 \u043f\u0440\u0438\u043a\u0430\u0447\u0443\u0432\u0430\u045a\u0435 \u0432\u043e \u043d\u0430\u0434\u0432\u043e\u0440\u0435\u0448\u043d\u0438 /r/ \u0432\u0440\u0441\u043a\u0438\n- \u0412\u0433\u0440\u0430\u0434\u0435\u043d \u043e\u0444\u043b\u0430\u0458\u043d \u0441\u043a\u0435\u043d\u0435\u0440 \u0437\u0430 QR \u043a\u043e\u0434\u043e\u0432\u0438 (CameraX + ZXing) \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043d\u0430 \u0432\u0440\u0437\u0430\u043d SHA-256 \u043f\u0440\u0435\u0434 \u0437\u0430\u0447\u0443\u0432\u0443\u0432\u0430\u045a\u0435 \u0432\u043e \u041f\u0440\u0435\u0437\u0435\u043c\u0430\u045a\u0430\n- \u0418\u0437\u0431\u043e\u0440\u043d\u0430 \u0437\u0430\u0448\u0442\u0438\u0442\u0430 \u043e\u0434 \u0441\u043b\u0438\u043a\u0430\u045a\u0435 \u043d\u0430 \u0435\u043a\u0440\u0430\u043d\u043e\u0442 (FLAG_SECURE), \u0431\u0440\u0438\u0448\u0435\u045a\u0435 \u043d\u0430 \u0442\u0440\u0435\u0437\u043e\u0440\u043e\u0442 \u0441\u043e \u0435\u0434\u0435\u043d \u0434\u043e\u043f\u0438\u0440 \u0438 \u043b\u043e\u043a\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0458\u0430 \u043d\u0430 EN/CS/MK\n\n\u0418\u0437\u0433\u0440\u0430\u0434\u0435\u043d\u043e \u043e\u0434 100 % \u0441\u043b\u043e\u0431\u043e\u0434\u043d\u0438 \u0438 open-source \u0437\u0430\u0432\u0438\u0441\u043d\u043e\u0441\u0442\u0438 \u2014 \u0431\u0435\u0437 Google Play Services, \u0431\u0435\u0437 Firebase, \u0431\u0435\u0437 \u0430\u043d\u0430\u043b\u0438\u0442\u0438\u043a\u0430 \u0438 \u0431\u0435\u0437 \u0441\u043b\u0435\u0434\u0435\u045a\u0435.\n\n\u0417\u0430\u0431\u0435\u043b\u0435\u0448\u043a\u0430 \u0437\u0430 \u043c\u0440\u0435\u0436\u0430: \u0421\u0442\u0430\u043d\u0434\u0430\u0440\u0434\u043d\u043e \u0441\u0435 \u043a\u043e\u0440\u0438\u0441\u0442\u0438 \u0441\u0435\u0440\u0432\u0438\u0441\u043e\u0442 sealdrop.io (\u0441\u043e Cloudflare Turnstile \u0437\u0430\u0448\u0442\u0438\u0442\u0430 \u043f\u0440\u0438 \u043f\u0440\u0438\u043a\u0430\u0447\u0443\u0432\u0430\u045a\u0435). \u0412\u043e \u041f\u043e\u0441\u0442\u0430\u0432\u043a\u0438 \u043c\u043e\u0436\u0435 \u0434\u0430 \u0441\u0435 \u043f\u043e\u0441\u0442\u0430\u0432\u0438 \u0441\u043e\u043f\u0441\u0442\u0432\u0435\u043d \u0441\u0435\u0440\u0432\u0435\u0440.\n",
+          "name": "SealDrop",
+          "summary": "Zero-knowledge \u0448\u0438\u0444\u0440\u0438\u0440\u0430\u043d\u043e \u0441\u043f\u043e\u0434\u0435\u043b\u0443\u0432\u0430\u045a\u0435 \u0434\u0430\u0442\u043e\u0442\u0435\u043a\u0438 \u0438 \u043f\u043e\u0441\u0442-\u043a\u0432\u0430\u043d\u0442\u043d\u0438 \u0441\u0430\u043d\u0434\u0430\u0447\u0438\u045a\u0430"
+        }
+      }
+    }
+  ],
+  "packages": {
+    "io.sealdrop.app": [
+      {
+        "added": 1798220262000,
+        "apkName": "sealdrop-android-v0.2.6.apk",
+        "hash": "017b80f4573eb64ce493aa3657e6c18e8a725e20669844e32faa1b51d72f91f0",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86",
+          "x86_64"
+        ],
+        "packageName": "io.sealdrop.app",
+        "sig": "04fabb556c4edf6ce03489c5094cb780",
+        "signer": "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582",
+        "size": 5564938,
+        "targetSdkVersion": 35,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "android.permission.ACCESS_NETWORK_STATE",
+            null
+          ],
+          [
+            "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+            null
+          ],
+          [
+            "android.permission.CAMERA",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            null
+          ],
+          [
+            "android.permission.POST_NOTIFICATIONS",
+            null
+          ],
+          [
+            "android.permission.WAKE_LOCK",
+            null
+          ],
+          [
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            null
+          ],
+          [
+            "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 9,
+        "versionName": "0.2.6"
+      },
+      {
+        "added": 1798220261000,
+        "apkName": "sealdrop-android-v0.2.5.apk",
+        "hash": "aadbc9a4a6089cf3c20e45e2439f60e7c5ce504f2c65e5d9a17714198e4d96b4",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86",
+          "x86_64"
+        ],
+        "packageName": "io.sealdrop.app",
+        "sig": "04fabb556c4edf6ce03489c5094cb780",
+        "signer": "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582",
+        "size": 5543206,
+        "targetSdkVersion": 35,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "android.permission.ACCESS_NETWORK_STATE",
+            null
+          ],
+          [
+            "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+            null
+          ],
+          [
+            "android.permission.CAMERA",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            null
+          ],
+          [
+            "android.permission.POST_NOTIFICATIONS",
+            null
+          ],
+          [
+            "android.permission.WAKE_LOCK",
+            null
+          ],
+          [
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            null
+          ],
+          [
+            "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 8,
+        "versionName": "0.2.5"
+      },
+      {
+        "added": 1798220261000,
+        "apkName": "sealdrop-android-v0.2.4.apk",
+        "hash": "e7899398ee44fb9a88ea8ae0553aaf981c1bdb24a579e7653beaeaca15e831da",
+        "hashType": "sha256",
+        "minSdkVersion": 26,
+        "nativecode": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86",
+          "x86_64"
+        ],
+        "packageName": "io.sealdrop.app",
+        "sig": "04fabb556c4edf6ce03489c5094cb780",
+        "signer": "dfa529f50c4d8cec8823723d2c0c6662f2db5200fb18dc92b9a3d0de12377582",
+        "size": 5268019,
+        "targetSdkVersion": 35,
+        "uses-permission": [
+          [
+            "android.permission.INTERNET",
+            null
+          ],
+          [
+            "android.permission.CAMERA",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            null
+          ],
+          [
+            "android.permission.POST_NOTIFICATIONS",
+            null
+          ],
+          [
+            "io.sealdrop.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ],
+          [
+            "android.permission.ACCESS_NETWORK_STATE",
+            null
+          ]
+        ],
+        "versionCode": 7,
+        "versionName": "0.2.4"
+      }
+    ]
+  }
+}
