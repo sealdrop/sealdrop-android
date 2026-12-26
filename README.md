@@ -12,6 +12,9 @@ Native Android app for [SealDrop](https://sealdrop.io) — built with Kotlin, Je
   - Repo URL: `https://sealdrop.github.io/sealdrop-android/fdroid/repo`
   - Repo SHA-256 fingerprint: `D43991484236EACFC9DD4D836073CCDA6E1BF978360B55540B2D54FBB2F013B1`
   - More install info & scannable QR code: [sealdrop.io/apps#android-install](https://sealdrop.io/apps#android-install)
+- **Looking for iPhone / iPad?**
+
+  [![Download on the App Store](https://img.shields.io/badge/Download_on_the-App_Store-000000?logo=apple&logoColor=white&style=for-the-badge)](https://apps.apple.com/app/sealdrop/id6850265179)
 
 ## Features
 
